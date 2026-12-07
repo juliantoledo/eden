@@ -1251,11 +1251,11 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
 
     private fun computeScreenPixelDimensions(stereoEnabled: Boolean, widthMeters: Float): IntSize2d {
         // In MONO 2D mode: crisp 1920x1080 (or 2560x1440 when enlarged into Cinema scale).
-        // In SIDE_BY_SIDE 3D mode: 2560x720 (1280x720 per eye) or 3840x1080 (1920x1080 per eye)
-        // when enlarged, matching Switch 720p/1080p native output without overloading mobile GPUs.
+        // In SIDE_BY_SIDE 3D mode: 2560x720 (1280x720 per eye) stays well within Impress/Adreno
+        // surface limits while matching Switch native 720p per eye cleanly.
         val isLarge = widthMeters >= LARGE_SCREEN_WIDTH_THRESHOLD_M
         return if (stereoEnabled) {
-            if (isLarge) IntSize2d(3840, 1080) else IntSize2d(2560, 720)
+            IntSize2d(2560, 720)
         } else {
             if (isLarge) IntSize2d(2560, 1440) else IntSize2d(1920, 1080)
         }
@@ -1265,12 +1265,16 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
     private fun updateScreenSurfaceResolution(entity: SurfaceEntity) {
         val stereoEnabled = resolveStereoEnabledForCurrentGame()
         val newPixels = computeScreenPixelDimensions(stereoEnabled, currentScreenWidthM)
-        entity.setSurfacePixelDimensions(newPixels)
-        NativeLibrary.surfaceChanged(entity.getSurface())
-        Log.info(
-            "[XrSpatial] Updated screen SurfaceEntity pixels to ${newPixels.width}x${newPixels.height} " +
-                "(stereo=$stereoEnabled, width=${currentScreenWidthM}m)"
-        )
+        runCatching {
+            entity.setSurfacePixelDimensions(newPixels)
+            NativeLibrary.surfaceChanged(entity.getSurface())
+            Log.info(
+                "[XrSpatial] Updated screen SurfaceEntity pixels to ${newPixels.width}x${newPixels.height} " +
+                    "(stereo=$stereoEnabled, width=${currentScreenWidthM}m)"
+            )
+        }.onFailure {
+            Log.warning("[XrSpatial] Failed updating screen SurfaceEntity resolution: ${it.message}")
+        }
     }
 
     private fun startFpsMonitor() {

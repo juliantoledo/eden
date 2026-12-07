@@ -12,10 +12,22 @@ import android.view.MotionEvent
 import org.yuzu.yuzu_emu.features.input.NativeInput
 import org.yuzu.yuzu_emu.features.input.YuzuInputOverlayDevice
 import org.yuzu.yuzu_emu.features.input.YuzuPhysicalDevice
+import org.yuzu.yuzu_emu.features.input.model.NativeButton
 
 object InputHandler {
     var androidControllers = mapOf<Int, YuzuPhysicalDevice>()
     var registeredControllers = mutableListOf<ParamPackage>()
+
+    private val gamepadCoreButtons = intArrayOf(
+        KeyEvent.KEYCODE_BUTTON_A,
+        KeyEvent.KEYCODE_BUTTON_B,
+        KeyEvent.KEYCODE_BUTTON_X,
+        KeyEvent.KEYCODE_BUTTON_Y,
+        KeyEvent.KEYCODE_BUTTON_L1,
+        KeyEvent.KEYCODE_BUTTON_R1,
+        KeyEvent.KEYCODE_BUTTON_START,
+        KeyEvent.KEYCODE_BUTTON_SELECT
+    )
 
     private val controllerButtons = intArrayOf(
         KeyEvent.KEYCODE_BUTTON_A,
@@ -63,10 +75,18 @@ object InputHandler {
         }
 
         val sources = device.sources
-        val hasControllerSource =
-            sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
-                sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
-        if (!hasControllerSource) {
+        val hasGamepadSource =
+            sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
+        val hasJoystickSource =
+            sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+        if (!hasGamepadSource && !hasJoystickSource) {
+            return false
+        }
+
+        // Ignore XR headset/glasses IMU or nav devices that expose JOYSTICK/DPAD without gamepad buttons
+        if (!hasGamepadSource && device.controllerNumber <= 0 &&
+            device.hasKeys(*gamepadCoreButtons).none { it }
+        ) {
             return false
         }
 
@@ -131,18 +151,23 @@ object InputHandler {
         val deviceIds = InputDevice.getDeviceIds()
         var port = 0
         val inputSettings = NativeConfig.getInputSettings(true)
-        deviceIds.forEach { deviceId ->
-            InputDevice.getDevice(deviceId)?.apply {
-                if (isPhysicalGameController(this)) {
-                    if (!gameControllerDeviceIds.contains(controllerNumber)) {
-                        gameControllerDeviceIds[controllerNumber] = YuzuPhysicalDevice(
-                            this,
-                            port,
-                            inputSettings[port].useSystemVibrator
-                        )
-                    }
-                    port++
-                }
+        val physicalDevices = deviceIds.toList()
+            .mapNotNull { InputDevice.getDevice(it) }
+            .filter { isPhysicalGameController(it) }
+            .sortedWith(
+                compareByDescending<InputDevice> {
+                    it.sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD
+                }.thenBy { if (it.controllerNumber > 0) it.controllerNumber else Int.MAX_VALUE }
+                    .thenBy { it.id }
+            )
+        physicalDevices.forEach { device ->
+            if (!gameControllerDeviceIds.contains(device.controllerNumber)) {
+                gameControllerDeviceIds[device.controllerNumber] = YuzuPhysicalDevice(
+                    device,
+                    port,
+                    inputSettings.getOrNull(port)?.useSystemVibrator ?: false
+                )
+                port++
             }
         }
         return gameControllerDeviceIds
@@ -161,6 +186,42 @@ object InputHandler {
             registeredControllers.add(ParamPackage(it))
         }
         registeredControllers.sortBy { it.get("port", 0) }
+        autoMapPrimaryGamepadIfUnbound()
+    }
+
+    private fun autoMapPrimaryGamepadIfUnbound() {
+        if (androidControllers.isEmpty()) return
+        val firstGamepad = registeredControllers.firstOrNull {
+            it.get("engine", "") == "android" && it.get("port", -1) != 100
+        } ?: return
+
+        val currentButtonA = runCatching {
+            NativeInput.getButtonParam(0, NativeButton.A)
+        }.getOrNull() ?: return
+
+        val mappedEngine = currentButtonA.get("engine", "")
+        val mappedGuid = currentButtonA.get("guid", "")
+        val connectedGuids = androidControllers.values.map { it.getGUID() }.toSet()
+
+        // Auto-map if Player 1 has no mapping yet, or its previously mapped Android controller
+        // is no longer connected while a new physical gamepad is attached.
+        val needsAutoMap = mappedEngine.isEmpty() ||
+            (mappedEngine == "android" && mappedGuid.isNotEmpty() && mappedGuid !in connectedGuids)
+
+        if (needsAutoMap) {
+            val displayName = firstGamepad.get("display", "Gamepad")
+            Log.info("[InputHandler] Auto-mapping physical controller '$displayName' to Player 1")
+            runCatching {
+                NativeInput.updateMappingsWithDefault(0, firstGamepad, displayName)
+                NativeInput.connectControllers(0, true)
+                NativeInput.reloadInputDevices()
+                if (DirectoryInitialization.areDirectoriesReady) {
+                    NativeConfig.saveGlobalConfig()
+                }
+            }.onFailure {
+                Log.warning("[InputHandler] Failed auto-mapping controller: ${it.message}")
+            }
+        }
     }
 
     fun InputDevice.getGUID(): String = String.format("%016x%016x", productId, vendorId)

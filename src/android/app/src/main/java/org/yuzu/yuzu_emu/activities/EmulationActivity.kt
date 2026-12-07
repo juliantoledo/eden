@@ -789,6 +789,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
         emulationViewModel.setIsEmulationStopping(false)
         emulationViewModel.setEmulationStopped(false)
         NativeLibrary.playTimeManagerStart()
+        InputHandler.updateControllerData()
         xrSpatialManager?.onEmulationStarted()
     }
 

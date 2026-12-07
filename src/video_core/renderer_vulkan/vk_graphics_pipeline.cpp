@@ -627,7 +627,19 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         }
     }
 
-    scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
+    const auto stereo_snapshot = VideoCore::StereoState::Instance().Snapshot();
+    std::array<f32, 4> stereo_data{0.0f, 1.0f, 0.0f, 0.0f};
+    Framebuffer* const fb = texture_cache.GetFramebuffer();
+    if (stereo_snapshot.enabled && fb && fb->EnsureStereoRight(texture_cache.SlotImages())) {
+        f32 eye_sign = stereo_right_eye ? 0.5f : -0.5f;
+        if (stereo_snapshot.swap_eyes) {
+            eye_sign = -eye_sign;
+        }
+        stereo_data = {eye_sign * stereo_snapshot.separation, stereo_snapshot.convergence,
+                       stereo_snapshot.hud_popout, 1.0f};
+    }
+
+    scheduler.RequestRenderpass(fb);
     if (!is_built.load(std::memory_order::relaxed)) {
         // Wait for the pipeline to be built
         scheduler.Record([this](vk::CommandBuffer) {
@@ -658,19 +670,6 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                         num_descriptor_entries * sizeof(DescriptorUpdateEntry)) != 0;
         if (update_descriptors) {
             last_descriptor_payload.assign(entries, entries + num_descriptor_entries);
-        }
-    }
-    const auto stereo_snapshot = VideoCore::StereoState::Instance().Snapshot();
-    std::array<f32, 4> stereo_data{0.0f, 1.0f, 0.0f, 0.0f};
-    if (stereo_snapshot.enabled) {
-        Framebuffer* const fb = texture_cache.GetFramebuffer();
-        if (fb && fb->EnsureStereoRight(texture_cache.SlotImages())) {
-            f32 eye_sign = stereo_right_eye ? 0.5f : -0.5f;
-            if (stereo_snapshot.swap_eyes) {
-                eye_sign = -eye_sign;
-            }
-            stereo_data = {eye_sign * stereo_snapshot.separation, stereo_snapshot.convergence,
-                           stereo_snapshot.hud_popout, 1.0f};
         }
     }
 
