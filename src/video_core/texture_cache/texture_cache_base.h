@@ -200,6 +200,11 @@ public:
     /// UpdateRenderTargets should be called before this
     Framebuffer* GetFramebuffer();
 
+    /// Returns the image slot vector for stereo companion render target lookup
+    Common::SlotVector<Image>& SlotImages() noexcept {
+        return slot_images;
+    }
+
     /// Mark images in a range as modified from the CPU
     void WriteMemory(DAddr cpu_addr, size_t size);
 
@@ -263,6 +268,14 @@ public:
 
     /// Prepare an image to be used
     void PrepareImage(ImageId image_id, bool is_modification, bool invalidate);
+
+    [[nodiscard]] Runtime& GetRuntime() noexcept {
+        return runtime;
+    }
+
+    [[nodiscard]] const Runtime& GetRuntime() const noexcept {
+        return runtime;
+    }
 
     std::recursive_mutex mutex;
 

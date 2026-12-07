@@ -95,7 +95,9 @@ void Scheduler::DispatchWork() {
 
 void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass renderpass,
                                     const VkClearValue* clear_values, u32 clear_value_count) {
-    const VkFramebuffer framebuffer_handle = framebuffer->Handle();
+    const bool use_right = stereo_right_eye && framebuffer->HasStereoRight();
+    const VkFramebuffer framebuffer_handle =
+        use_right ? framebuffer->StereoRightHandle() : framebuffer->Handle();
     const VkExtent2D render_area = framebuffer->RenderArea();
     state.renderpass = renderpass;
     state.framebuffer = framebuffer_handle;
@@ -130,9 +132,11 @@ void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass
         cmdbuf.BeginRenderPass(renderpass_bi, VK_SUBPASS_CONTENTS_INLINE);
     });
     num_renderpass_images = framebuffer->NumImages();
-    renderpass_images = framebuffer->Images();
+    renderpass_images = use_right ? framebuffer->StereoRightImages() : framebuffer->Images();
     renderpass_image_ranges = framebuffer->ImageRanges();
-    framebuffer->MarkResolveShadowsUpToDate();
+    if (!use_right) {
+        framebuffer->MarkResolveShadowsUpToDate();
+    }
 }
 
 void Scheduler::RealizeDeferredClear() {
@@ -202,12 +206,14 @@ void Scheduler::FlushDeferredClear() {
 }
 
 void Scheduler::RequestRenderpass(const Framebuffer* framebuffer) {
-    if (deferred_clear.framebuffer == framebuffer) {
+    if (!stereo_right_eye && deferred_clear.framebuffer == framebuffer) {
         RealizeDeferredClear();
         return;
     }
+    const bool use_right = stereo_right_eye && framebuffer->HasStereoRight();
     const VkRenderPass renderpass = framebuffer->RenderPass();
-    const VkFramebuffer framebuffer_handle = framebuffer->Handle();
+    const VkFramebuffer framebuffer_handle =
+        use_right ? framebuffer->StereoRightHandle() : framebuffer->Handle();
     const VkExtent2D render_area = framebuffer->RenderArea();
     if (renderpass == state.renderpass && framebuffer_handle == state.framebuffer &&
         render_area.width == state.render_area.width &&

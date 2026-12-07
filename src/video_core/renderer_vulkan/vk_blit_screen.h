@@ -38,6 +38,8 @@ struct Frame;
 struct FramebufferTextureInfo {
     VkImage image{};
     VkImageView image_view{};
+    VkImage right_image{};
+    VkImageView right_image_view{};
     u32 width{};
     u32 height{};
     u32 scaled_width{};

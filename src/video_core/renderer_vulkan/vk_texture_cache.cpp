@@ -1976,14 +1976,96 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
 Image::Image(const VideoCommon::NullImageParams& params) : VideoCommon::ImageBase{params} {}
 
 Image::~Image() {
-    if (ENABLE_MSAA_RESOLVE_CONSUME && runtime != nullptr) {
+    if (runtime != nullptr) {
         if (original_image) {
-            runtime->EraseResolveShadow(*original_image);
+            runtime->UnregisterStereoRightImage(*original_image);
+            if (ENABLE_MSAA_RESOLVE_CONSUME) {
+                runtime->EraseResolveShadow(*original_image);
+            }
         }
         if (scaled_image) {
-            runtime->EraseResolveShadow(*scaled_image);
+            runtime->UnregisterStereoRightImage(*scaled_image);
+            if (ENABLE_MSAA_RESOLVE_CONSUME) {
+                runtime->EraseResolveShadow(*scaled_image);
+            }
+        }
+        if (ENABLE_MSAA_RESOLVE_CONSUME) {
+            if (stereo_right_original_image) {
+                runtime->EraseResolveShadow(*stereo_right_original_image);
+            }
+            if (stereo_right_scaled_image) {
+                runtime->EraseResolveShadow(*stereo_right_scaled_image);
+            }
         }
     }
+}
+
+bool Image::IsStereoEligible() const noexcept {
+    if (runtime == nullptr || info.type != ImageType::e2D || info.resources.layers != 1) {
+        return false;
+    }
+    if (info.size.width < 256 || info.size.height < 144) {
+        return false;
+    }
+    // Exclude square depth-only shadow maps so shadows render once and match across both eyes.
+    const bool is_depth_only = (aspect_mask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 &&
+                               (aspect_mask & VK_IMAGE_ASPECT_COLOR_BIT) == 0;
+    if (is_depth_only && info.size.width == info.size.height) {
+        return false;
+    }
+    return true;
+}
+
+VkImage Image::GetOrCreateStereoRightHandle() {
+    if (!IsStereoEligible()) {
+        return VK_NULL_HANDLE;
+    }
+    const bool rescaled = IsRescaled();
+    vk::Image& target = rescaled ? stereo_right_scaled_image : stereo_right_original_image;
+    if (!target) {
+        VideoCommon::ImageInfo target_info = info;
+        if (rescaled) {
+            const auto& resolution = runtime->resolution;
+            target_info.size.width = resolution.ScaleUp(info.size.width);
+            target_info.size.height = resolution.ScaleUp(info.size.height);
+        }
+        target = MakeImage(runtime->device, runtime->memory_allocator, target_info,
+                           runtime->ViewFormats(info.format));
+        if (!target) {
+            return VK_NULL_HANDLE;
+        }
+        const VkImage right_handle = *target;
+        const VkImageAspectFlags mask = aspect_mask ? aspect_mask : ImageAspectMask(info.format);
+        const u32 mip_levels = static_cast<u32>(info.resources.levels);
+        const u32 array_layers = static_cast<u32>(info.resources.layers);
+        scheduler->RequestOutsideRenderPassOperationContext();
+        scheduler->Record([right_handle, mask, mip_levels, array_layers](vk::CommandBuffer cmdbuf) {
+            const VkImageMemoryBarrier barrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = 0,
+                .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = right_handle,
+                .subresourceRange = {
+                    .aspectMask = mask,
+                    .baseMipLevel = 0,
+                    .levelCount = mip_levels,
+                    .baseArrayLayer = 0,
+                    .layerCount = array_layers,
+                },
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier);
+        });
+        runtime->RegisterStereoRightImage(Handle(), right_handle);
+    }
+    return *target;
 }
 
 void Image::AllocateComputeUnswizzleBuffer(u32 max_slices) {
@@ -2625,6 +2707,11 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
     const VkImageUsageFlags requested_view_usage = ImageUsageFlags(format_info, format);
     const VkImageUsageFlags image_usage = image.UsageFlags();
     const VkImageUsageFlags clamped_view_usage = requested_view_usage & image_usage;
+    view_vk_format = format_info.format;
+    view_aspect_mask = aspect_mask;
+    view_clamped_usage = clamped_view_usage;
+    view_subresource_range = info.range;
+    view_image_type = info.type;
     const VkImageViewUsageCreateInfo image_view_usage{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
         .pNext = nullptr,
@@ -2688,6 +2775,72 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         ASSERT(false);
         break;
     }
+}
+
+void ImageView::EnsureStereoRightViews(VkImage right_image) {
+    using Shader::TextureType;
+    if (right_image == VK_NULL_HANDLE || device == nullptr) {
+        return;
+    }
+    if (stereo_right_image_handle == right_image && stereo_right_render_target != VK_NULL_HANDLE) {
+        return;
+    }
+    if (view_image_type != VideoCommon::ImageViewType::e2D &&
+        view_image_type != VideoCommon::ImageViewType::e2DArray &&
+        view_image_type != VideoCommon::ImageViewType::Rect) {
+        return;
+    }
+    const VkImageViewUsageCreateInfo image_view_usage{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        .pNext = nullptr,
+        .usage = view_clamped_usage,
+    };
+    const VkImageViewCreateInfo base_ci{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .pNext = &image_view_usage,
+        .flags = 0,
+        .image = right_image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = view_vk_format,
+        .components = swizzle_mapping,
+        .subresourceRange = MakeSubresourceRange(view_aspect_mask, view_subresource_range),
+    };
+    auto create_right = [&](TextureType tex_type, std::optional<u32> num_layers) {
+        VkImageViewCreateInfo ci{base_ci};
+        ci.viewType = ImageViewType(tex_type);
+        if (num_layers) {
+            ci.subresourceRange.layerCount = *num_layers;
+        }
+        stereo_right_image_views[static_cast<size_t>(tex_type)] =
+            device->GetLogical().CreateImageView(ci);
+    };
+    create_right(TextureType::Color2D, 1);
+    create_right(TextureType::ColorArray2D, std::nullopt);
+    stereo_right_image_handle = right_image;
+    stereo_right_render_target = *stereo_right_image_views[static_cast<size_t>(TextureType::ColorArray2D)];
+}
+
+VkImageView ImageView::EnsureStereoRightRenderTarget(Image& image) {
+    const VkImage right_image = image.GetOrCreateStereoRightHandle();
+    if (right_image == VK_NULL_HANDLE) {
+        return render_target;
+    }
+    EnsureStereoRightViews(right_image);
+    return stereo_right_render_target != VK_NULL_HANDLE ? stereo_right_render_target : render_target;
+}
+
+VkImageView ImageView::StereoRightOrLeftHandle(TextureCacheRuntime& runtime,
+                                               Shader::TextureType texture_type) {
+    const VkImage right_image = runtime.FindStereoRightImage(image_handle);
+    if (right_image != VK_NULL_HANDLE) {
+        EnsureStereoRightViews(right_image);
+        const VkImageView right_view =
+            *stereo_right_image_views[static_cast<size_t>(texture_type)];
+        if (right_view != VK_NULL_HANDLE) {
+            return right_view;
+        }
+    }
+    return Handle(texture_type);
 }
 
 ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewInfo& info, ImageId image_id_, Image& image, const SlotVector<Image>& slot_imgs)
@@ -3078,6 +3231,11 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
     s32 num_layers = 1;
 
     is_rescaled = is_rescaled_;
+    color_views.fill(nullptr);
+    for (size_t i = 0; i < NUM_RT && i < color_buffers.size(); ++i) {
+        color_views[i] = color_buffers[i];
+    }
+    depth_view = depth_buffer;
     const auto& resolution = runtime.resolution;
 
     u32 width = (std::numeric_limits<u32>::max)();
@@ -3125,6 +3283,7 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
         renderpass_key.depth_format = PixelFormat::Invalid;
     }
     if (IsMixedSamplesTarget(color_buffers, depth_buffer)) {
+        is_mixed_samples = true;
         const VkExtent2D extent{(std::min)(render_area.width, width),
                                 (std::min)(render_area.height, height)};
         CreateMixedSamplesFramebuffer(runtime, color_buffers, attachments, renderpass_key,
@@ -3179,7 +3338,115 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
     }
 
     num_color_buffers = static_cast<u32>(num_colors);
-    CreateVkFramebuffer(runtime, attachments, static_cast<u32>((std::max)(num_layers, 1)));
+    fb_layers = static_cast<u32>((std::max)(num_layers, 1));
+    CreateVkFramebuffer(runtime, attachments, fb_layers);
+}
+
+bool Framebuffer::EnsureStereoRight(SlotVector<Image>& slot_images) {
+    if (stereo_right_framebuffer) {
+        return true;
+    }
+    if (stereo_right_attempted || runtime_ptr == nullptr || is_mixed_samples || fb_layers != 1) {
+        return false;
+    }
+    stereo_right_attempted = true;
+
+    bool any_eligible_color = false;
+    for (size_t index = 0; index < NUM_RT; ++index) {
+        ImageView* const view = color_views[index];
+        if (!view || !view->image_id) {
+            continue;
+        }
+        if (slot_images[view->image_id].IsStereoEligible()) {
+            any_eligible_color = true;
+            break;
+        }
+    }
+    if (!any_eligible_color) {
+        return false;
+    }
+
+    boost::container::small_vector<VkImageView, NUM_RT * 2 + 2> right_attachments;
+    stereo_right_images = images;
+    u32 img_idx = 0;
+    for (size_t index = 0; index < NUM_RT; ++index) {
+        ImageView* const view = color_views[index];
+        if (!view) {
+            continue;
+        }
+        VkImageView right_rt = view->RenderTarget();
+        VkImage right_img = view->ImageHandle();
+        if (view->image_id) {
+            Image& img = slot_images[view->image_id];
+            if (img.IsStereoEligible()) {
+                right_rt = view->EnsureStereoRightRenderTarget(img);
+                const VkImage candidate = img.StereoRightHandle();
+                if (candidate != VK_NULL_HANDLE) {
+                    right_img = candidate;
+                }
+            }
+        }
+        right_attachments.push_back(right_rt);
+        stereo_right_images[img_idx++] = right_img;
+    }
+
+    VkImage right_depth_image = VK_NULL_HANDLE;
+    VkImageAspectFlags depth_aspect_mask = 0;
+    if (depth_view) {
+        VkImageView right_rt = depth_view->RenderTarget();
+        VkImage right_img = depth_view->ImageHandle();
+        if (depth_view->image_id) {
+            Image& img = slot_images[depth_view->image_id];
+            if (img.IsStereoEligible()) {
+                right_rt = depth_view->EnsureStereoRightRenderTarget(img);
+                const VkImage candidate = img.StereoRightHandle();
+                if (candidate != VK_NULL_HANDLE) {
+                    right_img = candidate;
+                }
+            }
+        }
+        right_attachments.push_back(right_rt);
+        depth_aspect_mask = image_ranges[img_idx].aspectMask;
+        stereo_right_images[img_idx++] = right_img;
+        right_depth_image = right_img;
+    }
+
+    if (render_pass_key.resolve_color) {
+        for (size_t index = 0; index < NUM_RT; ++index) {
+            const PixelFormat format = render_pass_key.color_formats[index];
+            if (format == PixelFormat::Invalid) {
+                continue;
+            }
+            const VkFormat vk_format =
+                MaxwellToVK::SurfaceFormat(runtime_ptr->device, FormatType::Optimal, true, format)
+                    .format;
+            const VkImage msaa_image = stereo_right_images[rt_map[index]];
+            right_attachments.push_back(runtime_ptr->GetOrCreateResolveShadow(
+                msaa_image, vk_format, render_area, fb_layers, VK_IMAGE_ASPECT_COLOR_BIT));
+        }
+    }
+
+    if (render_pass_key.resolve_depth_stencil && right_depth_image != VK_NULL_HANDLE) {
+        const VkFormat vk_format =
+            MaxwellToVK::SurfaceFormat(runtime_ptr->device, FormatType::Optimal, true,
+                                       render_pass_key.depth_format)
+                .format;
+        right_attachments.push_back(runtime_ptr->GetOrCreateResolveShadow(
+            right_depth_image, vk_format, render_area, fb_layers, depth_aspect_mask));
+    }
+
+    stereo_right_framebuffer = runtime_ptr->device.GetLogical().CreateFramebuffer({
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .renderPass = renderpass,
+        .attachmentCount = static_cast<u32>(right_attachments.size()),
+        .pAttachments = right_attachments.data(),
+        .width = render_area.width,
+        .height = render_area.height,
+        .layers = fb_layers,
+    });
+    return static_cast<bool>(stereo_right_framebuffer);
 }
 
 void Framebuffer::CreateMixedSamplesFramebuffer(TextureCacheRuntime& runtime,

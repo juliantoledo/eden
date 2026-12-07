@@ -59,6 +59,15 @@ public:
     /// Requests to begin a renderpass.
     void RequestRenderpass(const Framebuffer* framebuffer);
 
+    /// Switches subsequent render passes between left (false) and right (true) stereo eye.
+    void SetStereoRightEye(bool right_eye) noexcept {
+        stereo_right_eye = right_eye;
+    }
+
+    [[nodiscard]] bool IsStereoRightEye() const noexcept {
+        return stereo_right_eye;
+    }
+
     /// Defers a full-attachment color clear so it becomes the next render pass.
     bool DeferColorClear(const Framebuffer* framebuffer, u32 rt_slot, const VkClearValue& value);
 
@@ -316,6 +325,7 @@ private:
     u32 num_renderpass_images = 0;
     std::array<VkImage, 9> renderpass_images{};
     std::array<VkImageSubresourceRange, 9> renderpass_image_ranges{};
+    bool stereo_right_eye{false};
 
     std::queue<std::unique_ptr<CommandChunk>> work_queue;
     std::vector<std::unique_ptr<CommandChunk>> chunk_reserve;

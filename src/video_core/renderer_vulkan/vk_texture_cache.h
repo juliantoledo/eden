@@ -144,6 +144,26 @@ public:
 
     void EraseResolveShadow(VkImage msaa_image);
 
+    void RegisterStereoRightImage(VkImage left_image, VkImage right_image) {
+        if (left_image != VK_NULL_HANDLE && right_image != VK_NULL_HANDLE) {
+            stereo_left_to_right[left_image] = right_image;
+        }
+    }
+
+    void UnregisterStereoRightImage(VkImage left_image) {
+        if (left_image != VK_NULL_HANDLE) {
+            stereo_left_to_right.erase(left_image);
+        }
+    }
+
+    [[nodiscard]] VkImage FindStereoRightImage(VkImage left_image) const noexcept {
+        if (left_image == VK_NULL_HANDLE || stereo_left_to_right.empty()) {
+            return VK_NULL_HANDLE;
+        }
+        const auto it = stereo_left_to_right.find(left_image);
+        return it != stereo_left_to_right.end() ? it->second : VK_NULL_HANDLE;
+    }
+
     std::span<const VkFormat> ViewFormats(PixelFormat format) {
         return view_formats[static_cast<std::size_t>(format)];
     }
@@ -203,6 +223,7 @@ public:
     };
     ::Common::unordered_map<VkImage, TirColorScratch> tir_color_scratch;
     std::vector<std::pair<u64, ResolveShadow>> pending_resolve_shadows;
+    ::Common::unordered_map<VkImage, VkImage> stereo_left_to_right;
 };
 
 class Framebuffer {
@@ -228,6 +249,20 @@ public:
     [[nodiscard]] VkFramebuffer Handle() const noexcept {
         return *framebuffer;
     }
+
+    [[nodiscard]] VkFramebuffer StereoRightHandle() const noexcept {
+        return stereo_right_framebuffer ? *stereo_right_framebuffer : *framebuffer;
+    }
+
+    [[nodiscard]] bool HasStereoRight() const noexcept {
+        return static_cast<bool>(stereo_right_framebuffer);
+    }
+
+    [[nodiscard]] const std::array<VkImage, 9>& StereoRightImages() const noexcept {
+        return stereo_right_framebuffer ? stereo_right_images : images;
+    }
+
+    bool EnsureStereoRight(SlotVector<Image>& slot_images);
 
     [[nodiscard]] VkRenderPass RenderPass() const noexcept {
         return renderpass;
@@ -334,6 +369,14 @@ private:
     mutable std::array<u32, NUM_MEMOIZED_RENDER_PASS_VARIANTS> variant_keys{};
     mutable std::array<VkRenderPass, NUM_MEMOIZED_RENDER_PASS_VARIANTS> variant_render_passes{};
     mutable u32 num_memoized_variants{};
+
+    vk::Framebuffer stereo_right_framebuffer;
+    std::array<VkImage, 9> stereo_right_images{};
+    std::array<ImageView*, NUM_RT> color_views{};
+    ImageView* depth_view{nullptr};
+    u32 fb_layers{1};
+    bool is_mixed_samples{false};
+    bool stereo_right_attempted{false};
 };
 
 class Image : public VideoCommon::ImageBase {
@@ -375,6 +418,14 @@ public:
         return *(this->*current_image);
     }
 
+    [[nodiscard]] bool IsStereoEligible() const noexcept;
+
+    [[nodiscard]] VkImage GetOrCreateStereoRightHandle();
+
+    [[nodiscard]] VkImage StereoRightHandle() const noexcept {
+        return IsRescaled() ? *stereo_right_scaled_image : *stereo_right_original_image;
+    }
+
     [[nodiscard]] VkImageAspectFlags AspectMask() const noexcept {
         return aspect_mask;
     }
@@ -410,6 +461,8 @@ private:
 
     vk::Image original_image;
     vk::Image scaled_image;
+    vk::Image stereo_right_original_image;
+    vk::Image stereo_right_scaled_image;
 
     vk::Buffer compute_unswizzle_buffer;
     VkDeviceSize compute_unswizzle_buffer_size = 0;
@@ -462,6 +515,17 @@ public:
     [[nodiscard]] VkImageView Handle(Shader::TextureType texture_type) const noexcept {
         return *image_views[static_cast<size_t>(texture_type)];
     }
+
+    VkImageView EnsureStereoRightRenderTarget(Image& image);
+
+    void EnsureStereoRightViews(VkImage right_image);
+
+    [[nodiscard]] VkImageView StereoRightHandle(Shader::TextureType texture_type) const noexcept {
+        return *stereo_right_image_views[static_cast<size_t>(texture_type)];
+    }
+
+    [[nodiscard]] VkImageView StereoRightOrLeftHandle(TextureCacheRuntime& runtime,
+                                                      Shader::TextureType texture_type);
 
     [[nodiscard]] VkImage ImageHandle() const noexcept {
         return image_handle;
@@ -516,6 +580,14 @@ private:
     const SlotVector<Image>* slot_images = nullptr;
 
     std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> image_views;
+    std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> stereo_right_image_views;
+    VkImage stereo_right_image_handle = VK_NULL_HANDLE;
+    VkImageView stereo_right_render_target = VK_NULL_HANDLE;
+    VkFormat view_vk_format = VK_FORMAT_UNDEFINED;
+    VkImageAspectFlags view_aspect_mask = 0;
+    VkImageUsageFlags view_clamped_usage = 0;
+    VideoCommon::SubresourceRange view_subresource_range{};
+    VideoCommon::ImageViewType view_image_type = VideoCommon::ImageViewType::e2D;
     std::optional<StorageViews> storage_views;
     vk::ImageView typeless_storage_view;
     vk::ImageView depth_view;

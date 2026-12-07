@@ -20,6 +20,7 @@
 #include "video_core/renderer_vulkan/present/window_adapt_pass.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/stereo_state.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 
@@ -59,28 +60,50 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
         .height = dst->height,
     };
 
+    const bool stereo_sbs = VideoCore::StereoState::Instance().IsEnabled() && layout.width >= 2;
     const size_t layer_count = configs.size();
-    std::vector<PresentPushConstants> push_constants(layer_count);
-    std::vector<VkDescriptorSet> descriptor_sets(layer_count);
-    std::vector<VkPipeline> graphics_pipelines(layer_count);
+    const size_t draw_count = stereo_sbs ? layer_count * 2 : layer_count;
+    std::vector<PresentPushConstants> push_constants(draw_count);
+    std::vector<VkDescriptorSet> descriptor_sets(draw_count);
+    std::vector<VkPipeline> graphics_pipelines(draw_count);
+
+    Layout::FramebufferLayout left_layout = layout;
+    Layout::FramebufferLayout right_layout = layout;
+    if (stereo_sbs) {
+        const u32 half_width = layout.width / 2;
+        Layout::FramebufferLayout eye_box = Layout::DefaultFrameLayout(half_width, layout.height);
+        left_layout.width = layout.width;
+        left_layout.height = layout.height;
+        left_layout.screen = eye_box.screen;
+        right_layout.width = layout.width;
+        right_layout.height = layout.height;
+        right_layout.screen = eye_box.screen.TranslateX(half_width);
+    }
 
     auto layer_it = layers.begin();
     for (size_t i = 0; i < layer_count; i++) {
+        VkPipeline pipe{};
         switch (configs[i].blending) {
         case Tegra::BlendMode::Opaque:
         default:
-            graphics_pipelines[i] = *opaque_pipeline;
+            pipe = *opaque_pipeline;
             break;
         case Tegra::BlendMode::Premultiplied:
-            graphics_pipelines[i] = *premultiplied_pipeline;
+            pipe = *premultiplied_pipeline;
             break;
         case Tegra::BlendMode::Coverage:
-            graphics_pipelines[i] = *coverage_pipeline;
+            pipe = *coverage_pipeline;
             break;
         }
-
+        graphics_pipelines[i] = pipe;
         layer_it->ConfigureDraw(device, &push_constants[i], &descriptor_sets[i], rasterizer, *sampler,
-                                image_index, configs[i], layout);
+                                image_index, configs[i], stereo_sbs ? left_layout : layout, false);
+        if (stereo_sbs) {
+            const size_t r = layer_count + i;
+            graphics_pipelines[r] = pipe;
+            layer_it->ConfigureDraw(device, &push_constants[r], &descriptor_sets[r], rasterizer,
+                                    *sampler, image_index, configs[i], right_layout, true);
+        }
         layer_it++;
     }
 
@@ -90,7 +113,7 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
     std::array<PresentPushConstants, Common::OverlayPanelCount> overlay_push{};
     std::array<VkDescriptorSet, Common::OverlayPanelCount> overlay_set{};
     auto& panels = Common::GetOverlayPanels();
-    for (size_t o = 0; overlay_panels && o < panels.size(); ++o) {
+    for (size_t o = 0; overlay_panels && !stereo_sbs && o < panels.size(); ++o) {
         auto& overlay_frame = panels[o];
         auto& quad = overlays[o];
         std::scoped_lock lock{overlay_frame.mutex};
@@ -232,7 +255,7 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
         BeginRenderPass(cmdbuf, renderpass, host_framebuffer, render_area);
         cmdbuf.ClearAttachments({clear_attachment}, {clear_rect});
 
-        for (size_t i = 0; i < layer_count; i++) {
+        for (size_t i = 0; i < draw_count; i++) {
             cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipelines[i]);
             cmdbuf.PushConstants(graphics_pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
                                  push_constants[i]);

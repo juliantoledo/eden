@@ -187,6 +187,37 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
             break;
         }
         case IR::AbstractSyntaxNode::Type::Return:
+            if (program.stage == Stage::VertexB && ctx.stereo_push_constants.value != 0 &&
+                ctx.output_position.value != 0) {
+                const Id params_ptr = ctx.OpAccessChain(
+                    ctx.TypePointer(spv::StorageClass::PushConstant, ctx.F32[4]),
+                    ctx.stereo_push_constants, ctx.Const(ctx.stereo_params_member_index));
+                const Id params = ctx.OpLoad(ctx.F32[4], params_ptr);
+                const Id eye_sep = ctx.OpCompositeExtract(ctx.F32[1], params, 0u);
+                const Id convergence = ctx.OpCompositeExtract(ctx.F32[1], params, 1u);
+                const Id hud_popout = ctx.OpCompositeExtract(ctx.F32[1], params, 2u);
+
+                const Id pos_x_ptr =
+                    ctx.OpAccessChain(ctx.output_f32, ctx.output_position, ctx.Const(0u));
+                const Id pos_w_ptr =
+                    ctx.OpAccessChain(ctx.output_f32, ctx.output_position, ctx.Const(3u));
+                const Id pos_x = ctx.OpLoad(ctx.F32[1], pos_x_ptr);
+                const Id pos_w = ctx.OpLoad(ctx.F32[1], pos_w_ptr);
+
+                const Id w_minus_1 = ctx.OpFSub(ctx.F32[1], pos_w, ctx.Const(1.0f));
+                const Id abs_w_minus_1 = ctx.OpFAbs(ctx.F32[1], w_minus_1);
+                const Id is_persp_w =
+                    ctx.OpFOrdGreaterThan(ctx.U1, abs_w_minus_1, ctx.Const(0.001f));
+                const Id is_pos_w = ctx.OpFOrdGreaterThan(ctx.U1, pos_w, ctx.Const(0.0f));
+                const Id is_3d = ctx.OpLogicalAnd(ctx.U1, is_persp_w, is_pos_w);
+
+                const Id delta_w = ctx.OpFSub(ctx.F32[1], pos_w, convergence);
+                const Id shift_3d = ctx.OpFMul(ctx.F32[1], eye_sep, delta_w);
+                const Id shift_2d = ctx.OpFMul(ctx.F32[1], eye_sep, hud_popout);
+                const Id final_shift = ctx.OpSelect(ctx.F32[1], is_3d, shift_3d, shift_2d);
+                const Id new_pos_x = ctx.OpFAdd(ctx.F32[1], pos_x, final_shift);
+                ctx.OpStore(pos_x_ptr, new_pos_x);
+            }
             ctx.OpReturn();
             break;
         case IR::AbstractSyntaxNode::Type::Unreachable:

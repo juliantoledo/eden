@@ -59,7 +59,8 @@ public:
                        VkDescriptorSet* out_descriptor_set, RasterizerVulkan& rasterizer,
                        VkSampler sampler, size_t image_index,
                        const Tegra::FramebufferConfig& framebuffer,
-                       const Layout::FramebufferLayout& layout);
+                       const Layout::FramebufferLayout& layout,
+                       bool stereo_right_eye = false);
 
 private:
     void CreateDescriptorPool(const Device& device);

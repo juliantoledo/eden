@@ -309,6 +309,9 @@ public:
     Id render_area_push_constant{};
     u32 render_are_member_index{};
 
+    Id stereo_push_constants{};
+    u32 stereo_params_member_index{};
+
     Id local_memory{};
 
     bool uses_explicit_workgroup_layout{};
@@ -396,9 +399,10 @@ private:
     void DefineWriteStorageCasLoopFunction(const Info& info);
     void DefineGlobalMemoryFunctions(const Info& info);
     void DefineRescalingInput(const Info& info);
-    void DefineRescalingInputPushConstant();
+    void DefineRescalingInputPushConstant(const Info& info);
     void DefineRescalingInputUniformConstant();
     void DefineRenderArea(const Info& info);
+    void DefineStereoInput(const Info& info);
 
     void DefineInputs(const IR::Program& program);
     void DefineOutputs(const IR::Program& program);

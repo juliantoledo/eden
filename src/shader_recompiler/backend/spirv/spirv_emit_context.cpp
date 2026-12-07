@@ -491,6 +491,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineGlobalMemoryFunctions(program.info);
     DefineRescalingInput(program.info);
     DefineRenderArea(program.info);
+    DefineStereoInput(program.info);
 }
 
 EmitContext::~EmitContext() = default;
@@ -1026,14 +1027,14 @@ void EmitContext::DefineRescalingInput(const Info& info) {
         return;
     }
     if (profile.unified_descriptor_binding) {
-        DefineRescalingInputPushConstant();
+        DefineRescalingInputPushConstant(info);
     } else {
         DefineRescalingInputUniformConstant();
     }
 }
 
-void EmitContext::DefineRescalingInputPushConstant() {
-    boost::container::static_vector<Id, 3> members{};
+void EmitContext::DefineRescalingInputPushConstant(const Info& info) {
+    boost::container::static_vector<Id, 4> members{};
     u32 member_index{0};
 
     rescaling_textures_type = TypeArray(U32[1], Const(4u));
@@ -1049,6 +1050,12 @@ void EmitContext::DefineRescalingInputPushConstant() {
     if (stage != Stage::Compute) {
         members.push_back(F32[1]);
         rescaling_downfactor_member_index = member_index++;
+    }
+    const bool include_stereo = stage == Stage::VertexB && !info.uses_render_area &&
+                                info.stores.AnyComponent(IR::Attribute::PositionX);
+    if (include_stereo) {
+        members.push_back(F32[4]);
+        stereo_params_member_index = member_index++;
     }
     const Id push_constant_struct{TypeStruct(std::span(members.data(), members.size()))};
     Decorate(push_constant_struct, spv::Decoration::Block);
@@ -1068,9 +1075,17 @@ void EmitContext::DefineRescalingInputPushConstant() {
                        static_cast<u32>(offsetof(RescalingLayout, down_factor)));
         MemberName(push_constant_struct, rescaling_downfactor_member_index, "down_factor");
     }
+    if (include_stereo) {
+        MemberDecorate(push_constant_struct, stereo_params_member_index, spv::Decoration::Offset,
+                       STEREO_LAYOUT_OFFSET);
+        MemberName(push_constant_struct, stereo_params_member_index, "stereo_params");
+    }
     const Id pointer_type{TypePointer(spv::StorageClass::PushConstant, push_constant_struct)};
     rescaling_push_constants = AddGlobalVariable(pointer_type, spv::StorageClass::PushConstant);
     Name(rescaling_push_constants, "rescaling_push_constants");
+    if (include_stereo) {
+        stereo_push_constants = rescaling_push_constants;
+    }
 
     if (profile.supported_spirv >= 0x00010400) {
         interfaces.push_back(rescaling_push_constants);
@@ -1115,6 +1130,32 @@ void EmitContext::DefineRenderArea(const Info& info) {
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(render_area_push_constant);
         }
+    }
+}
+
+void EmitContext::DefineStereoInput(const Info& info) {
+    if (!profile.unified_descriptor_binding || stage != Stage::VertexB || info.uses_render_area ||
+        !info.stores.AnyComponent(IR::Attribute::PositionX) || stereo_push_constants.value != 0) {
+        return;
+    }
+    boost::container::static_vector<Id, 1> members{};
+    members.push_back(F32[4]);
+    stereo_params_member_index = 0;
+
+    const Id push_constant_struct{TypeStruct(std::span(members.data(), members.size()))};
+    Decorate(push_constant_struct, spv::Decoration::Block);
+    Name(push_constant_struct, "StereoInfo");
+
+    MemberDecorate(push_constant_struct, stereo_params_member_index, spv::Decoration::Offset,
+                   STEREO_LAYOUT_OFFSET);
+    MemberName(push_constant_struct, stereo_params_member_index, "stereo_params");
+
+    const Id pointer_type{TypePointer(spv::StorageClass::PushConstant, push_constant_struct)};
+    stereo_push_constants = AddGlobalVariable(pointer_type, spv::StorageClass::PushConstant);
+    Name(stereo_push_constants, "stereo_push_constants");
+
+    if (profile.supported_spirv >= 0x00010400) {
+        interfaces.push_back(stereo_push_constants);
     }
 }
 

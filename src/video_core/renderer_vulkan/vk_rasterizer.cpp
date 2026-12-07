@@ -19,6 +19,7 @@
 #include "common/settings.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/gpu_logging/gpu_logging.h"
+#include "video_core/stereo_state.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/kepler_compute.h"
@@ -259,7 +260,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
             pipeline->SetAttributeHandle(attribute_handle_runs.front().handle);
         }
     }
-    if (!pipeline->Configure(is_indexed))
+    if (!pipeline->Configure(is_indexed, false))
         return;
 
     UpdateDynamicStates();
@@ -268,6 +269,24 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
     HandleTransformFeedback();
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
     draw_func();
+
+    if (VideoCore::StereoState::Instance().IsEnabled() && !pipeline->HasSideEffects() &&
+        maxwell3d->regs.transform_feedback_enabled == 0) {
+        Framebuffer* const fb = texture_cache.GetFramebuffer();
+        if (fb && fb->EnsureStereoRight(texture_cache.SlotImages())) {
+            scheduler.SetStereoRightEye(true);
+            SCOPE_EXIT {
+                scheduler.SetStereoRightEye(false);
+            };
+            if (attribute_handle_pipeline && !attribute_handle_runs.empty()) {
+                attribute_handle_pipeline->SetAttributeHandle(attribute_handle_runs.front().handle);
+            }
+            if (pipeline->Configure(is_indexed, true)) {
+                UpdateDynamicStates();
+                draw_func();
+            }
+        }
+    }
 }
 
 void RasterizerVulkan::CollectAttributeHandleRuns(bool is_indexed) {
@@ -358,7 +377,8 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                 const AttributeHandleRun& run = attribute_handle_runs[i];
                 if (i != 0) {
                     attribute_handle_pipeline->SetAttributeHandle(run.handle);
-                    if (!attribute_handle_pipeline->Configure(is_indexed)) {
+                    if (!attribute_handle_pipeline->Configure(is_indexed,
+                                                              scheduler.IsStereoRightEye())) {
                         continue;
                     }
                 }
@@ -466,8 +486,8 @@ void RasterizerVulkan::DrawTexture() {
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
     const auto& draw_texture_state = maxwell3d->draw_manager.draw_texture_state;
     const auto& sampler = texture_cache.GetSampler(draw_texture_state.src_sampler, false);
-    const auto& texture = texture_cache.GetImageView(draw_texture_state.src_texture);
-    const auto* framebuffer = texture_cache.GetFramebuffer();
+    auto& texture = texture_cache.GetImageView(draw_texture_state.src_texture);
+    Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
 
     const bool src_rescaling = texture_cache.IsRescaling() && texture.IsRescaled();
     const bool dst_rescaling = texture_cache.IsRescaling() && framebuffer->IsRescaled();
@@ -521,6 +541,24 @@ void RasterizerVulkan::DrawTexture() {
 
     blit_image.BlitColor(framebuffer, texture.RenderTarget(), texture.ImageHandle(),
                          sampler->Handle(), dst_region, src_region, src_size, scissor);
+
+    if (VideoCore::StereoState::Instance().IsEnabled() && framebuffer &&
+        framebuffer->EnsureStereoRight(texture_cache.SlotImages())) {
+        scheduler.SetStereoRightEye(true);
+        SCOPE_EXIT {
+            scheduler.SetStereoRightEye(false);
+        };
+        const VkImage right_src_img =
+            texture_cache.GetRuntime().FindStereoRightImage(texture.ImageHandle());
+        const VkImage src_img =
+            right_src_img != VK_NULL_HANDLE ? right_src_img : texture.ImageHandle();
+        const VkImageView src_view =
+            right_src_img != VK_NULL_HANDLE
+                ? texture.EnsureStereoRightRenderTarget(texture_cache.SlotImages()[texture.image_id])
+                : texture.RenderTarget();
+        blit_image.BlitColor(framebuffer, src_view, src_img, sampler->Handle(), dst_region,
+                             src_region, src_size, scissor);
+    }
 }
 
 void RasterizerVulkan::Clear(u32 layer_count) {
@@ -538,7 +576,7 @@ void RasterizerVulkan::Clear(u32 layer_count) {
 
     std::scoped_lock lock{texture_cache.mutex};
     texture_cache.UpdateRenderTargets(true);
-    const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+    Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
     const VkExtent2D render_area = framebuffer->RenderArea();
 
     constexpr bool ENABLE_DEFERRED_CLEAR = true;
@@ -611,100 +649,128 @@ void RasterizerVulkan::Clear(u32 layer_count) {
         return;
     }
 
+    const bool stereo_enabled = VideoCore::StereoState::Instance().IsEnabled();
+    const bool stereo_has_right =
+        stereo_enabled && framebuffer->EnsureStereoRight(texture_cache.SlotImages());
     const bool clear_covers_render_area =
         clear_rect.rect.offset.x == 0 && clear_rect.rect.offset.y == 0 &&
         clear_rect.rect.extent.width >= render_area.width &&
         clear_rect.rect.extent.height >= render_area.height;
-    const bool can_defer_clear = ENABLE_DEFERRED_CLEAR && (!regs.clear_control.use_scissor || clear_covers_render_area) &&
+    const bool can_defer_clear = !stereo_has_right && ENABLE_DEFERRED_CLEAR &&
+                                 (!regs.clear_control.use_scissor || clear_covers_render_area) &&
                                  regs.clear_surface.layer == 0 &&
                                  !scheduler.IsRenderPassActive() &&
                                  (!use_color || color_full_channels) && ds_deferrable;
-    if (!can_defer_clear) {
-        scheduler.RequestRenderpass(framebuffer);
-    }
 
-    query_cache.NotifySegment(true);
-    query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
-    UpdateViewportsState(regs);
-
-    const u32 color_attachment = regs.clear_surface.RT;
-    if (use_color && framebuffer->HasAspectColorBit(color_attachment)) {
-        const auto format = VideoCore::Surface::PixelFormatFromRenderTargetFormat(regs.rt[color_attachment].format);
-        bool is_integer = IsPixelFormatInteger(format);
-        bool is_signed = IsPixelFormatSignedInteger(format);
-        size_t int_size = PixelComponentSizeBitsInteger(format);
-        VkClearValue clear_value{};
-        if (!is_integer) {
-            std::memcpy(clear_value.color.float32, regs.clear_color.data(), regs.clear_color.size() * sizeof(f32));
-        } else if (!is_signed) {
-            for (size_t i = 0; i < 4; i++)
-                clear_value.color.uint32[i] = u32(f32(u64(int_size) << 1U) * regs.clear_color[i]);
-        } else {
-            for (size_t i = 0; i < 4; i++)
-                clear_value.color.int32[i] = s32(f32(s64(int_size - 1) << 1) * (regs.clear_color[i] - 0.5f));
+    auto execute_clear = [&](bool right_eye) {
+        if (right_eye) {
+            scheduler.SetStereoRightEye(true);
+        }
+        SCOPE_EXIT {
+            if (right_eye) {
+                scheduler.SetStereoRightEye(false);
+            }
+        };
+        if (!can_defer_clear) {
+            scheduler.RequestRenderpass(framebuffer);
         }
 
-        if (color_full_channels) {
-            if (can_defer_clear) {
-                scheduler.DeferColorClear(framebuffer, color_attachment, clear_value);
+        if (!right_eye) {
+            query_cache.NotifySegment(true);
+            query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64,
+                                      maxwell3d->regs.zpass_pixel_count_enable);
+        }
+        UpdateViewportsState(regs);
+
+        const u32 color_attachment = regs.clear_surface.RT;
+        if (use_color && framebuffer->HasAspectColorBit(color_attachment)) {
+            const auto format =
+                VideoCore::Surface::PixelFormatFromRenderTargetFormat(regs.rt[color_attachment].format);
+            bool is_integer = IsPixelFormatInteger(format);
+            bool is_signed = IsPixelFormatSignedInteger(format);
+            size_t int_size = PixelComponentSizeBitsInteger(format);
+            VkClearValue clear_value{};
+            if (!is_integer) {
+                std::memcpy(clear_value.color.float32, regs.clear_color.data(),
+                            regs.clear_color.size() * sizeof(f32));
+            } else if (!is_signed) {
+                for (size_t i = 0; i < 4; i++)
+                    clear_value.color.uint32[i] = u32(f32(u64(int_size) << 1U) * regs.clear_color[i]);
             } else {
-                scheduler.Record([color_attachment, clear_value, clear_rect](vk::CommandBuffer cmdbuf) {
-                    const VkClearAttachment attachment{
-                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                        .colorAttachment = color_attachment,
-                        .clearValue = clear_value,
-                    };
-                    cmdbuf.ClearAttachments(attachment, clear_rect);
-                });
+                for (size_t i = 0; i < 4; i++)
+                    clear_value.color.int32[i] =
+                        s32(f32(s64(int_size - 1) << 1) * (regs.clear_color[i] - 0.5f));
             }
-        } else {
-            u8 color_mask = u8(regs.clear_surface.R | regs.clear_surface.G << 1 | regs.clear_surface.B << 2 | regs.clear_surface.A << 3);
+
+            if (color_full_channels) {
+                if (can_defer_clear) {
+                    scheduler.DeferColorClear(framebuffer, color_attachment, clear_value);
+                } else {
+                    scheduler.Record(
+                        [color_attachment, clear_value, clear_rect](vk::CommandBuffer cmdbuf) {
+                            const VkClearAttachment attachment{
+                                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                                .colorAttachment = color_attachment,
+                                .clearValue = clear_value,
+                            };
+                            cmdbuf.ClearAttachments(attachment, clear_rect);
+                        });
+                }
+            } else {
+                u8 color_mask = u8(regs.clear_surface.R | regs.clear_surface.G << 1 |
+                                   regs.clear_surface.B << 2 | regs.clear_surface.A << 3);
+                Region2D dst_region = {
+                    Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
+                    Offset2D{.x = clear_rect.rect.offset.x + s32(clear_rect.rect.extent.width),
+                             .y = clear_rect.rect.offset.y + s32(clear_rect.rect.extent.height)}};
+                blit_image.ClearColor(framebuffer, color_mask, regs.clear_color, dst_region);
+            }
+        }
+
+        if (!use_depth && !use_stencil) {
+            return;
+        }
+        VkImageAspectFlags aspect_flags = 0;
+        if (use_depth && framebuffer->HasAspectDepthBit()) {
+            aspect_flags |= VK_IMAGE_ASPECT_DEPTH_BIT;
+        }
+        if (use_stencil && framebuffer->HasAspectStencilBit()) {
+            aspect_flags |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+        if (aspect_flags == 0) {
+            return;
+        }
+
+        if (use_stencil && framebuffer->HasAspectStencilBit() && regs.stencil_front_mask != 0xFF &&
+            regs.stencil_front_mask != 0) {
             Region2D dst_region = {
                 Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
                 Offset2D{.x = clear_rect.rect.offset.x + s32(clear_rect.rect.extent.width),
                          .y = clear_rect.rect.offset.y + s32(clear_rect.rect.extent.height)}};
-            blit_image.ClearColor(framebuffer, color_mask, regs.clear_color, dst_region);
+            blit_image.ClearDepthStencil(framebuffer, use_depth, regs.clear_depth,
+                                         u8(regs.stencil_front_mask), regs.clear_stencil,
+                                         regs.stencil_front_func_mask, dst_region);
+        } else if (can_defer_clear) {
+            VkClearValue ds_value{};
+            ds_value.depthStencil.depth = regs.clear_depth;
+            ds_value.depthStencil.stencil = regs.clear_stencil;
+            scheduler.DeferDepthStencilClear(framebuffer, ds_value);
+        } else {
+            scheduler.Record([clear_depth = regs.clear_depth, clear_stencil = regs.clear_stencil,
+                              clear_rect, aspect_flags](vk::CommandBuffer cmdbuf) {
+                VkClearAttachment attachment;
+                attachment.aspectMask = aspect_flags;
+                attachment.colorAttachment = 0;
+                attachment.clearValue.depthStencil.depth = clear_depth;
+                attachment.clearValue.depthStencil.stencil = clear_stencil;
+                cmdbuf.ClearAttachments(attachment, clear_rect);
+            });
         }
-    }
+    };
 
-    if (!use_depth && !use_stencil) {
-        return;
-    }
-    VkImageAspectFlags aspect_flags = 0;
-    if (use_depth && framebuffer->HasAspectDepthBit()) {
-        aspect_flags |= VK_IMAGE_ASPECT_DEPTH_BIT;
-    }
-    if (use_stencil && framebuffer->HasAspectStencilBit()) {
-        aspect_flags |= VK_IMAGE_ASPECT_STENCIL_BIT;
-    }
-    if (aspect_flags == 0) {
-        return;
-    }
-
-    if (use_stencil && framebuffer->HasAspectStencilBit() && regs.stencil_front_mask != 0xFF &&
-        regs.stencil_front_mask != 0) {
-        Region2D dst_region = {
-            Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
-            Offset2D{.x = clear_rect.rect.offset.x + s32(clear_rect.rect.extent.width),
-                     .y = clear_rect.rect.offset.y + s32(clear_rect.rect.extent.height)}};
-        blit_image.ClearDepthStencil(framebuffer, use_depth, regs.clear_depth,
-                                     u8(regs.stencil_front_mask), regs.clear_stencil,
-                                     regs.stencil_front_func_mask, dst_region);
-    } else if (can_defer_clear) {
-        VkClearValue ds_value{};
-        ds_value.depthStencil.depth = regs.clear_depth;
-        ds_value.depthStencil.stencil = regs.clear_stencil;
-        scheduler.DeferDepthStencilClear(framebuffer, ds_value);
-    } else {
-        scheduler.Record([clear_depth = regs.clear_depth, clear_stencil = regs.clear_stencil,
-                          clear_rect, aspect_flags](vk::CommandBuffer cmdbuf) {
-            VkClearAttachment attachment;
-            attachment.aspectMask = aspect_flags;
-            attachment.colorAttachment = 0;
-            attachment.clearValue.depthStencil.depth = clear_depth;
-            attachment.clearValue.depthStencil.stencil = clear_stencil;
-            cmdbuf.ClearAttachments(attachment, clear_rect);
-        });
+    execute_clear(false);
+    if (stereo_has_right) {
+        execute_clear(true);
     }
 }
 
@@ -1102,6 +1168,15 @@ std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
     FramebufferTextureInfo info{};
     info.image = image_view->ImageHandle();
     info.image_view = image_view->Handle(Shader::TextureType::Color2D);
+    if (VideoCore::StereoState::Instance().IsEnabled()) {
+        const VkImage right_img =
+            texture_cache.GetRuntime().FindStereoRightImage(image_view->ImageHandle());
+        if (right_img != VK_NULL_HANDLE) {
+            image_view->EnsureStereoRightViews(right_img);
+            info.right_image = right_img;
+            info.right_image_view = image_view->StereoRightHandle(Shader::TextureType::Color2D);
+        }
+    }
     info.width = image_view->size.width;
     info.height = image_view->size.height;
     info.scaled_width = scaled ? resolution.ScaleUp(info.width) : info.width;
