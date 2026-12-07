@@ -2118,6 +2118,12 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         val ctx = context ?: return
         val hasSpatial = XrDeviceUtil.hasSpatialApi(ctx)
         binding.inGameMenu.menu.findItem(R.id.menu_xr_toggle_space)?.isVisible = hasSpatial
+        binding.btnXr2dMenu.setOnClickListener {
+            openInGameDrawer()
+        }
+        binding.btnXr2dQuickSettings.setOnClickListener {
+            openQuickSettingsDrawer()
+        }
         binding.btnXrEnterSpatial.setOnClickListener {
             emulationActivity?.requestXrSpatialMode()
         }

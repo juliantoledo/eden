@@ -402,25 +402,28 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
         )
         attachScreenEntityComponents(xrSession, screenEntity, initialScreenSize)
 
-        // Create floating XR Control Dock PanelEntity
+        // Create floating XR Control Dock PanelEntity (tight single-row bar by default; expands dynamically)
         val (initialDockPose, initialDockWidth) = resolveInitialDockLayout()
         currentDockWidthM = initialDockWidth
-        val initialDockSize = FloatSize2d(initialDockWidth, initialDockWidth / DOCK_ASPECT_RATIO)
         val dockView = createControlDockView(activity)
         try {
             val dockEntity = PanelEntity.create(
                 session = xrSession,
                 view = dockView,
-                pixelDimensions = IntSize2d(DOCK_WIDTH_PX, DOCK_HEIGHT_PX),
+                pixelDimensions = IntSize2d(DOCK_WIDTH_PX, DOCK_SINGLE_ROW_HEIGHT_PX),
                 name = "EdenXrControlDock",
                 pose = initialDockPose,
                 parent = rootEntity
             ).apply {
-                size = initialDockSize
-                cornerRadius = 0.025f
+                size = FloatSize2d(
+                    initialDockWidth,
+                    initialDockWidth * (DOCK_SINGLE_ROW_HEIGHT_PX.toFloat() / DOCK_WIDTH_PX.toFloat())
+                )
+                cornerRadius = 0.020f
             }
             dockPanelEntity = dockEntity
             attachDockEntityComponents(xrSession, dockEntity)
+            updateDockPanelBounds()
         } catch (t: Throwable) {
             Log.error("[XrSpatial] Failed to create XR control dock PanelEntity: ${t.message}")
         }
@@ -487,6 +490,7 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
 
         try {
             session?.scene?.mainPanelEntity?.apply {
+                setAlpha(1.0f)
                 setScale(1.0f)
                 setEnabled(true)
             }
@@ -852,6 +856,8 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
         text = label
         isAllCaps = false
         isSingleLine = true
+        isFocusable = false
+        isFocusableInTouchMode = false
         setTextColor(Color.WHITE)
         textSize = 15f
         minimumWidth = 0
@@ -887,6 +893,7 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
             }
             dockedButton?.text = formatDockedLabel(BooleanSetting.USE_DOCKED_MODE.getBoolean())
         }
+        updateDockPanelBounds()
     }
 
     private fun setStripCollapsed(collapsed: Boolean) {
@@ -896,10 +903,30 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
             if (!collapsed && resolveStereoEnabledForCurrentGame()) View.VISIBLE else View.GONE
         toolsTray?.visibility = if (!collapsed && toolsTrayVisible) View.VISIBLE else View.GONE
         collapsedPill?.visibility = if (collapsed) View.VISIBLE else View.GONE
+        updateDockPanelBounds()
         if (!collapsed) {
             wakeControlStrip()
         } else {
             cancelIdleDimTimer()
+        }
+    }
+
+    private fun updateDockPanelBounds() {
+        val dock = dockPanelEntity ?: return
+        val stereoRowVisible = !stripCollapsed && resolveStereoEnabledForCurrentGame()
+        val toolsRowVisible = !stripCollapsed && toolsTrayVisible
+        val (wPx, hPx, widthM) = when {
+            stripCollapsed -> Triple(DOCK_COLLAPSED_WIDTH_PX, DOCK_COLLAPSED_HEIGHT_PX, 0.24f)
+            stereoRowVisible && toolsRowVisible -> Triple(DOCK_WIDTH_PX, DOCK_TRIPLE_ROW_HEIGHT_PX, currentDockWidthM)
+            stereoRowVisible || toolsRowVisible -> Triple(DOCK_WIDTH_PX, DOCK_DOUBLE_ROW_HEIGHT_PX, currentDockWidthM)
+            else -> Triple(DOCK_WIDTH_PX, DOCK_SINGLE_ROW_HEIGHT_PX, currentDockWidthM)
+        }
+        val heightM = widthM * (hPx.toFloat() / wPx.toFloat())
+        runCatching {
+            dock.sizeInPixels = IntSize2d(wPx, hPx)
+            dock.size = FloatSize2d(widthM, heightM)
+        }.onFailure {
+            Log.warning("[XrSpatial] Failed updating dock panel bounds: ${it.message}")
         }
     }
 
@@ -1006,7 +1033,7 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
         }
         dockPanelEntity?.apply {
             setPose(dockPose)
-            size = dockSize
+            updateDockPanelBounds()
         }
     }
 
@@ -1239,6 +1266,7 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
             )
         }
         stereoTuningBar?.visibility = if (enabled && !stripCollapsed) View.VISIBLE else View.GONE
+        updateDockPanelBounds()
         val sepPct = (XrPreferences.xrStereoSeparation * 1000f).toInt()
         sepLabel?.text = activity.getString(R.string.xr_sep_format, sepPct / 10.0f)
         val conv = XrPreferences.xrStereoConvergence
@@ -1356,8 +1384,11 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
         val hasDialog = activeDialogs.isNotEmpty()
         val shouldShowMainPanel = !emulationStarted || menuVisible || hasDialog
         runCatching {
-            mainPanel.setEnabled(shouldShowMainPanel)
+            // Keep MainPanelEntity enabled even when hidden during gameplay so Android XR's
+            // InputDispatcher preserves EmulationActivity focus for Bluetooth gamepads!
+            mainPanel.setEnabled(true)
             if (shouldShowMainPanel) {
+                mainPanel.setAlpha(1.0f)
                 when {
                     hasDialog -> {
                         mainPanel.setPose(DIALOG_PANEL_POSE)
@@ -1374,6 +1405,10 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
                         mainPanel.setScale(1.0f)
                     }
                 }
+            } else {
+                mainPanel.setAlpha(0.0f)
+                mainPanel.setScale(0.001f)
+                mainPanel.setPose(HIDDEN_MAIN_PANEL_POSE)
             }
         }
     }
@@ -1381,13 +1416,13 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
     private fun applyInitialXrDefaults() {
         if (XrPreferences.xrInitialDefaultsApplied) return
         XrPreferences.xrInitialDefaultsApplied = true
-        // On Android XR headsets/glasses, users play with gamepads or hand/eye pointers;
-        // hiding the phone touch overlay on first launch keeps the screen unobstructed.
-        if (BooleanSetting.SHOW_INPUT_OVERLAY.getBoolean()) {
-            BooleanSetting.SHOW_INPUT_OVERLAY.setBoolean(false)
-            NativeConfig.saveGlobalConfig()
-        }
-        Log.info("[XrSpatial] Applied initial Android XR defaults (touch overlay hidden)")
+        // On Android XR headsets/glasses: hide phone touch overlay and enable async shader
+        // building + immediate present to avoid 72/90Hz XR FIFO VSync stalls.
+        BooleanSetting.SHOW_INPUT_OVERLAY.setBoolean(false)
+        BooleanSetting.RENDERER_ASYNCHRONOUS_SHADERS.setBoolean(true)
+        org.yuzu.yuzu_emu.features.settings.model.IntSetting.RENDERER_VSYNC.setInt(0)
+        NativeConfig.saveGlobalConfig()
+        Log.info("[XrSpatial] Applied initial Android XR defaults (touch overlay hidden, async shaders on, VSync immediate)")
     }
 
     /**
@@ -1419,9 +1454,14 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
         private const val MAX_SCREEN_WIDTH_M = 3.20f
         private const val LARGE_SCREEN_WIDTH_THRESHOLD_M = 1.65f
 
-        private const val DOCK_WIDTH_PX = 1280
-        private const val DOCK_HEIGHT_PX = 340
-        private const val DOCK_ASPECT_RATIO = DOCK_WIDTH_PX.toFloat() / DOCK_HEIGHT_PX.toFloat()
+        private const val DOCK_WIDTH_PX = 1080
+        private const val DOCK_SINGLE_ROW_HEIGHT_PX = 86
+        private const val DOCK_DOUBLE_ROW_HEIGHT_PX = 162
+        private const val DOCK_TRIPLE_ROW_HEIGHT_PX = 238
+        private const val DOCK_COLLAPSED_WIDTH_PX = 280
+        private const val DOCK_COLLAPSED_HEIGHT_PX = 72
+        private const val DOCK_ASPECT_RATIO =
+            DOCK_WIDTH_PX.toFloat() / DOCK_SINGLE_ROW_HEIGHT_PX.toFloat()
 
         private const val FPS_UPDATE_INTERVAL_MS = 1000L
         private const val IDLE_DIM_DELAY_MS = 6000L
@@ -1429,36 +1469,37 @@ class XrSpatialEmulationManager(private val activity: EmulationActivity) {
         private const val EDGE_FEATHER_LR = 0.008f
         private const val EDGE_FEATHER_TB = 0.008f
 
-        // Theater preset (default): large comfortable 16:9 screen + ergonomic angled control dock below.
+        // Theater preset (default): large comfortable 16:9 screen + slim control bar tucked right underneath.
         private val THEATER_SCREEN_SIZE_M = FloatSize2d(1.35f, 1.35f / SCREEN_ASPECT_RATIO)
         private val THEATER_SCREEN_POSE = Pose(Vector3(0.0f, 0.08f, -0.08f))
-        private val THEATER_DOCK_SIZE_M = FloatSize2d(0.86f, 0.86f / DOCK_ASPECT_RATIO)
+        private val THEATER_DOCK_SIZE_M = FloatSize2d(0.84f, 0.84f / DOCK_ASPECT_RATIO)
         private val THEATER_DOCK_POSE = Pose(
-            Vector3(0.0f, -0.44f, 0.14f),
-            Quaternion.fromEulerAngles(-14.0f, 0.0f, 0.0f)
+            Vector3(0.0f, -0.37f, -0.02f),
+            Quaternion.fromEulerAngles(-10.0f, 0.0f, 0.0f)
         )
 
-        // Cinema preset: giant IMAX-style 16:9 screen (triggers high-res buffer) + tucked dock.
+        // Cinema preset: giant IMAX-style 16:9 screen + slim bar tucked cleanly underneath.
         private val CINEMA_SCREEN_SIZE_M = FloatSize2d(2.10f, 2.10f / SCREEN_ASPECT_RATIO)
         private val CINEMA_SCREEN_POSE = Pose(Vector3(0.0f, 0.14f, -0.35f))
-        private val CINEMA_DOCK_SIZE_M = FloatSize2d(0.78f, 0.78f / DOCK_ASPECT_RATIO)
+        private val CINEMA_DOCK_SIZE_M = FloatSize2d(0.84f, 0.84f / DOCK_ASPECT_RATIO)
         private val CINEMA_DOCK_POSE = Pose(
-            Vector3(0.0f, -0.52f, 0.16f),
-            Quaternion.fromEulerAngles(-16.0f, 0.0f, 0.0f)
+            Vector3(0.0f, -0.52f, -0.26f),
+            Quaternion.fromEulerAngles(-12.0f, 0.0f, 0.0f)
         )
 
-        // Compact preset: desk-sized floating screen for multitasking / closer viewing.
+        // Compact preset: desk-sized floating screen + tight slim bar directly beneath it.
         private val COMPACT_SCREEN_SIZE_M = FloatSize2d(0.88f, 0.88f / SCREEN_ASPECT_RATIO)
         private val COMPACT_SCREEN_POSE = Pose(Vector3(0.0f, 0.04f, 0.08f))
-        private val COMPACT_DOCK_SIZE_M = FloatSize2d(0.72f, 0.72f / DOCK_ASPECT_RATIO)
+        private val COMPACT_DOCK_SIZE_M = FloatSize2d(0.74f, 0.74f / DOCK_ASPECT_RATIO)
         private val COMPACT_DOCK_POSE = Pose(
-            Vector3(0.0f, -0.34f, 0.18f),
-            Quaternion.fromEulerAngles(-12.0f, 0.0f, 0.0f)
+            Vector3(0.0f, -0.27f, 0.10f),
+            Quaternion.fromEulerAngles(-8.0f, 0.0f, 0.0f)
         )
 
         private const val MENU_PANEL_SCALE = 1.20f
         private const val DIALOG_PANEL_SCALE = 1.15f
         private val LOADING_PANEL_POSE = Pose(Vector3(0.0f, 0.04f, 0.22f))
+        private val HIDDEN_MAIN_PANEL_POSE = Pose(Vector3(0.0f, -5.0f, 3.0f))
         private val MENU_PANEL_POSE = Pose(
             Vector3(-0.08f, 0.02f, 0.36f),
             Quaternion.fromEulerAngles(0.0f, 5.0f, 0.0f)
