@@ -97,6 +97,7 @@ extern "C" {
 #include "video_core/frame_gen/lossless_dll.h"
 #include "video_core/renderer_base.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
+#include "video_core/stereo_state.h"
 #include "video_core/capture.h"
 #include "video_core/textures/decoders.h"
 #include "video_core/vulkan_common/vulkan_instance.h"
@@ -162,6 +163,20 @@ ANativeWindow* EmulationSession::NativeWindow() const {
 }
 
 void EmulationSession::SetNativeWindow(ANativeWindow* native_window) {
+    if (m_native_window == native_window) {
+        if (native_window) {
+            // ANativeWindow_fromSurface added an extra reference to the same window.
+            ANativeWindow_release(native_window);
+        }
+        return;
+    }
+    if (m_deferred_release_window) {
+        ANativeWindow_release(m_deferred_release_window);
+        m_deferred_release_window = nullptr;
+    }
+    // Defer releasing the previous ANativeWindow by one swap so any in-flight
+    // VulkanPresent frame can finish detaching cleanly before the window dies.
+    m_deferred_release_window = m_native_window;
     m_native_window = native_window;
 }
 
@@ -383,6 +398,10 @@ void EmulationSession::ShutdownEmulation() {
         m_system.ShutdownMainProcess();
         m_load_result = Core::SystemResultStatus::ErrorNotInitialized;
         m_window.reset();
+        if (m_deferred_release_window) {
+            ANativeWindow_release(m_deferred_release_window);
+            m_deferred_release_window = nullptr;
+        }
         OnEmulationStopped(Core::SystemResultStatus::Success);
         return;
     }
@@ -760,15 +779,27 @@ extern "C" {
 
 void Java_org_yuzu_yuzu_1emu_NativeLibrary_surfaceChanged(JNIEnv* env, jobject instance,
                                                           [[maybe_unused]] jobject surf) {
-    EmulationSession::GetInstance().SetNativeWindow(ANativeWindow_fromSurface(env, surf));
+    ANativeWindow* new_window = surf ? ANativeWindow_fromSurface(env, surf) : nullptr;
+    EmulationSession::GetInstance().SetNativeWindow(new_window);
     EmulationSession::GetInstance().SurfaceChanged();
 }
 
 void Java_org_yuzu_yuzu_1emu_NativeLibrary_surfaceDestroyed(JNIEnv* env, jobject instance) {
-    if (auto* native_window = EmulationSession::GetInstance().NativeWindow(); native_window) {
-        ANativeWindow_release(native_window);
-    }
     EmulationSession::GetInstance().SetNativeWindow(nullptr);
+    EmulationSession::GetInstance().SurfaceChanged();
+}
+
+void Java_org_yuzu_yuzu_1emu_NativeLibrary_setStereoConfig(JNIEnv* env, jobject instance,
+                                                           jboolean enabled, jfloat separation,
+                                                           jfloat convergence, jfloat hud_popout,
+                                                           jboolean swap_eyes) {
+    VideoCore::StereoState::Instance().SetConfig(
+        enabled == JNI_TRUE, static_cast<f32>(separation), static_cast<f32>(convergence),
+        static_cast<f32>(hud_popout), swap_eyes == JNI_TRUE);
+}
+
+jboolean Java_org_yuzu_yuzu_1emu_NativeLibrary_isStereoEnabled(JNIEnv* env, jobject instance) {
+    return VideoCore::StereoState::Instance().IsEnabled() ? JNI_TRUE : JNI_FALSE;
 }
 
 void Java_org_yuzu_yuzu_1emu_NativeLibrary_setAppDirectory(JNIEnv* env, jobject instance,

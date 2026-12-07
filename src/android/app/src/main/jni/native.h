@@ -74,6 +74,7 @@ private:
     // Window management
     std::unique_ptr<EmuWindow_Android> m_window;
     ANativeWindow* m_native_window{};
+    ANativeWindow* m_deferred_release_window{};
 
     // Core emulation
     Core::System m_system;

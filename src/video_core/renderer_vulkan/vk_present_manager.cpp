@@ -130,6 +130,9 @@ PresentManager::PresentManager(const vk::Instance& instance_,
     , blit_supported{CanBlitToSwapchain(device.GetPhysical(), swapchain.GetImageViewFormat())}
     , storage_supported{CanStoreToFrame(device.GetPhysical(), swapchain.GetImageFormat())}
     , use_present_thread{Settings::values.async_presentation.GetValue()}
+#ifdef __ANDROID__
+    , current_render_surface{render_window.GetWindowInfo().render_surface}
+#endif
 {
     SetImageCount();
 
@@ -399,23 +402,62 @@ void PresentManager::DiscardFrame(Frame* frame) {
 void PresentManager::CopyToSwapchain(Frame* frame) {
     bool requires_recreation = false;
 
+#ifdef __ANDROID__
+    {
+        void* desired_surface = render_window.GetWindowInfo().render_surface;
+        if (desired_surface == nullptr) {
+            DiscardFrame(frame);
+            return;
+        }
+        if (desired_surface != current_render_surface || !swapchain.IsValid()) {
+            requires_recreation = true;
+        }
+    }
+#endif
+
     for (u32 attempt = 0; attempt < MAX_PRESENT_ATTEMPTS; ++attempt) {
         try {
             // Recreate surface and swapchain if needed.
             if (requires_recreation) {
 #ifdef __ANDROID__
-                surface = CreateSurface(instance, render_window.GetWindowInfo());
+                const auto window_info = render_window.GetWindowInfo();
+                if (window_info.render_surface == nullptr) {
+                    DiscardFrame(frame);
+                    return;
+                }
+                {
+                    std::scoped_lock submit_lock{scheduler.submit_mutex};
+                    void(device.GetLogical().WaitIdle());
+                }
+                // Destroy old swapchain before replacing VkSurfaceKHR per Vulkan spec.
+                swapchain.Destroy();
+                surface = CreateSurface(instance, window_info);
+                current_render_surface = window_info.render_surface;
 #endif
                 RecreateSwapchain(frame);
+                requires_recreation = false;
+                if (!swapchain.IsValid()) {
+                    DiscardFrame(frame);
+                    return;
+                }
             }
 
             // Draw to swapchain.
             return CopyToSwapchainImpl(frame);
         } catch (const vk::Exception& except) {
-            if (except.GetResult() != VK_ERROR_SURFACE_LOST_KHR) {
+            const VkResult res = except.GetResult();
+            if (res != VK_ERROR_SURFACE_LOST_KHR &&
+                res != VK_ERROR_OUT_OF_DATE_KHR &&
+                res != VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
                 throw;
             }
 
+#ifdef __ANDROID__
+            if (render_window.GetWindowInfo().render_surface == nullptr) {
+                DiscardFrame(frame);
+                return;
+            }
+#endif
             requires_recreation = true;
         }
     }

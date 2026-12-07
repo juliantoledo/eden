@@ -14,7 +14,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("kotlin-parcelize")
-    kotlin("plugin.serialization") version "1.9.20"
+    kotlin("plugin.serialization") version "2.0.20"
     id("androidx.navigation.safeargs.kotlin")
     id("org.jlleitschuh.gradle.ktlint") version "11.4.0"
     id("com.github.triplet.play") version "3.8.6"
@@ -350,6 +350,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics-android:1.7.8")
     implementation("androidx.compose.ui:ui-text-android:1.7.8")
     implementation("net.swiftzer.semver:semver:2.0.0")
+    implementation("androidx.xr.runtime:runtime:1.0.0")
+    implementation("androidx.xr.scenecore:scenecore:1.0.0")
+    compileOnly("com.android.extensions.xr:extensions-xr:1.5.0")
 }
 
 fun runGitCommand(command: List<String>): String {

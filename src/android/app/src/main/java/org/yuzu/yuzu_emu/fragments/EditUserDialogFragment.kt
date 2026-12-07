@@ -116,8 +116,8 @@ class EditUserDialogFragment : Fragment() {
             binding.buttonGenerateUuid.visibility = View.GONE
 
             val imagePath = NativeLibrary.getUserImagePath(existingUUID)
-            val imageFile = File(imagePath)
-            if (imageFile.exists()) {
+            val imageFile = imagePath?.let { File(it) }
+            if (imageFile != null && imageFile.exists()) {
                 val bitmap = BitmapFactory.decodeFile(imagePath)
                 binding.imageUserAvatar.setImageBitmap(bitmap)
                 hasCustomImage = true

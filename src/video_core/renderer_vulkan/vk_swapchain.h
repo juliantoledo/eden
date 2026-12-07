@@ -36,6 +36,14 @@ public:
         u32 width,
         u32 height);
 
+    /// Destroys the current swapchain and its semaphores.
+    void Destroy();
+
+    /// Returns true if a valid Vulkan swapchain is currently allocated.
+    bool IsValid() const {
+        return static_cast<bool>(swapchain);
+    }
+
     /// Acquires the next image in the swapchain, waits as needed.
     bool AcquireNextImage();
 
@@ -113,8 +121,6 @@ private:
     void CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities);
     void CreateSemaphores();
     void CreateImageViews();
-
-    void Destroy();
 
     bool NeedsPresentModeUpdate() const;
 

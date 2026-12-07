@@ -109,6 +109,9 @@ private:
     std::atomic<std::size_t> image_count{};
     std::atomic<std::size_t> swapchain_image_count{};
     std::atomic<VkFormat> swapchain_image_format{};
+#ifdef __ANDROID__
+    void* current_render_surface{};
+#endif
 };
 
 } // namespace Vulkan

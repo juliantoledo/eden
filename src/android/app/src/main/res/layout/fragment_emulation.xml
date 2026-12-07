@@ -219,6 +219,28 @@
                 android:textColor="@android:color/white"
                 tools:ignore="RtlHardcoded" />
 
+            <LinearLayout
+                android:id="@+id/xr_2d_quick_bar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="16dp"
+                android:layout_marginEnd="16dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btn_xr_enter_spatial"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="40dp"
+                    android:text="@string/xr_enter_3d_space"
+                    android:textAllCaps="false"
+                    android:alpha="0.88" />
+
+            </LinearLayout>
+
         </FrameLayout>
 
     </androidx.coordinatorlayout.widget.CoordinatorLayout>

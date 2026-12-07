@@ -68,6 +68,8 @@ import java.text.NumberFormat
 import kotlin.math.roundToInt
 import org.yuzu.yuzu_emu.utils.ForegroundService
 import androidx.core.os.BundleCompat
+import org.yuzu.yuzu_emu.xr.XrDeviceUtil
+import org.yuzu.yuzu_emu.xr.XrSpatialEmulationManager
 
 class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager.InputDeviceListener {
     private lateinit var binding: ActivityEmulationBinding
@@ -92,6 +94,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
     private val emulationViewModel: EmulationViewModel by viewModels()
 
     private var foregroundService: Intent? = null
+    private var xrSpatialManager: XrSpatialEmulationManager? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingRomSwapIntent: Intent? = null
     private var isWaitingForRomSwapStop = false
@@ -197,6 +200,10 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
         foregroundService = Intent(this, ForegroundService::class.java)
         startForegroundService(foregroundService)
 
+        if (XrDeviceUtil.hasSpatialApi(this)) {
+            xrSpatialManager = XrSpatialEmulationManager(this).also { it.initialize() }
+        }
+
         val preferences = PreferenceManager.getDefaultSharedPreferences(YuzuApplication.appContext)
         if (!preferences.getBoolean(Settings.PREF_MEMORY_WARNING_SHOWN, false)) {
             if (MemoryUtil.isLessThan(MemoryUtil.REQUIRED_MEMORY, MemoryUtil.totalMemory)) {
@@ -261,6 +268,8 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(romSwapStopTimeoutRunnable)
+        xrSpatialManager?.onDestroy()
+        xrSpatialManager = null
         super.onDestroy()
         inputManager.unregisterInputDeviceListener(this)
         stopForegroundService(this)
@@ -780,7 +789,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
         emulationViewModel.setIsEmulationStopping(false)
         emulationViewModel.setEmulationStopped(false)
         NativeLibrary.playTimeManagerStart()
-
+        xrSpatialManager?.onEmulationStarted()
     }
 
     fun onEmulationStopped(status: Int) {
@@ -801,10 +810,69 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
             processSessionGame = null
         }
         emulationViewModel.setEmulationStopped(true)
+        xrSpatialManager?.onEmulationStopped()
     }
 
     fun updateSessionGame(game: Game?) {
         processSessionGame = game
+        xrSpatialManager?.onGameSelected(game?.programIdHex)
+    }
+
+    val isXrSpatialActive: Boolean
+        get() = xrSpatialManager?.isSpatialModeActive == true
+
+    val isXrSpatialAvailable: Boolean
+        get() = xrSpatialManager?.isAvailable() == true
+
+    fun getXrPrimarySurface(): Surface? = xrSpatialManager?.getPrimarySurface()
+
+    fun toggleXrSpatialMode() {
+        xrSpatialManager?.toggleSpatialMode()
+    }
+
+    fun requestXrSpatialMode() {
+        xrSpatialManager?.requestSpatialMode()
+    }
+
+    fun exitXrSpatialMode() {
+        xrSpatialManager?.exitSpatialMode()
+    }
+
+    fun onInGameMenuVisibilityChanged(visible: Boolean) {
+        xrSpatialManager?.onMenuVisibilityChanged(visible)
+    }
+
+    private fun currentEmulationFragment(): EmulationFragment? {
+        val navHostFragment =
+            supportFragmentManager.findFragmentById(R.id.fragment_container) as? NavHostFragment
+        return (navHostFragment?.childFragmentManager?.primaryNavigationFragment as? EmulationFragment)
+            ?: navHostFragment?.childFragmentManager?.fragments?.firstOrNull {
+                it is EmulationFragment && it.isAdded
+            } as? EmulationFragment
+    }
+
+    fun onXrPrimarySurfaceChanged(surface: Surface) {
+        currentEmulationFragment()?.onXrPrimarySurfaceChanged(surface)
+    }
+
+    fun onXrPrimarySurfaceCleared() {
+        currentEmulationFragment()?.onXrPrimarySurfaceCleared()
+    }
+
+    fun onXrSpatialStateChanged(active: Boolean) {
+        currentEmulationFragment()?.onXrSpatialStateChanged(active)
+    }
+
+    fun openInGameDrawer() {
+        currentEmulationFragment()?.openInGameDrawer()
+    }
+
+    fun openQuickSettingsDrawer() {
+        currentEmulationFragment()?.openQuickSettingsDrawer()
+    }
+
+    fun closeInGameDrawers() {
+        currentEmulationFragment()?.closeInGameDrawers()
     }
 
     fun onProgramChanged(programIndex: Int) {

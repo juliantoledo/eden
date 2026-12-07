@@ -1942,4 +1942,38 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
     <string name="add_folders">Add Folder</string>
     <string name="percent">%1$d%%</string>
 
+    <!-- Android XR Spatial & Stereo 3D -->
+    <string name="xr_enter_3d_space">3D Space</string>
+    <string name="xr_exit_3d_space">2D Panel</string>
+    <string name="xr_toggle_space_menu">Switch 2D / 3D XR Panel</string>
+    <string name="xr_menu">Menu</string>
+    <string name="xr_quick_settings">Quick</string>
+    <string name="xr_stereo_on">3D: ON</string>
+    <string name="xr_stereo_on_preset">3D: ON ★</string>
+    <string name="xr_stereo_off">3D: OFF</string>
+    <string name="xr_sep_format">Depth %1$.1f%%</string>
+    <string name="xr_conv_float_format">Conv %1$.2f</string>
+    <string name="xr_conv_int_format">Conv %1$d</string>
+    <string name="xr_tools">Tools</string>
+    <string name="xr_2d_panel">2D Panel</string>
+    <string name="xr_pause">Pause</string>
+    <string name="xr_resume">Resume</string>
+    <string name="xr_layout_theater">Theater</string>
+    <string name="xr_layout_cinema">Cinema</string>
+    <string name="xr_layout_compact">Compact</string>
+    <string name="xr_dim_full">Room: Bright</string>
+    <string name="xr_dim_medium">Room: Dim</string>
+    <string name="xr_dim_dark">Room: Dark</string>
+    <string name="xr_docked">Docked</string>
+    <string name="xr_handheld">Handheld</string>
+    <string name="xr_eyes_normal">Eyes: L|R</string>
+    <string name="xr_eyes_swapped">Eyes: R|L</string>
+    <string name="xr_stereo_reset">Reset 3D</string>
+    <string name="xr_stereo_reset_toast">3D preset restored</string>
+    <string name="xr_recenter">Recenter</string>
+    <string name="xr_collapse">Hide</string>
+    <string name="xr_expand">XR Controls</string>
+    <string name="xr_fps_idle">-- fps</string>
+    <string name="xr_fps_format">%1$d fps • %2$d%%</string>
+
 </resources>

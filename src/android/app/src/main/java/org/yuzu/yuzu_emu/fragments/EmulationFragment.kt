@@ -116,6 +116,7 @@ import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import kotlinx.coroutines.flow.combine
 import org.yuzu.yuzu_emu.utils.GameMetadata
+import org.yuzu.yuzu_emu.xr.XrDeviceUtil
 
 class EmulationFragment : Fragment(), SurfaceHolder.Callback {
     private lateinit var emulationState: EmulationState
@@ -770,6 +771,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED)
                 binding.inGameMenu.requestFocus()
                 emulationViewModel.setDrawerOpen(true)
+                emulationActivity?.onInGameMenuVisibilityChanged(true)
                 updateQuickOverlayMenuEntry(BooleanSetting.SHOW_INPUT_OVERLAY.getBoolean())
                 if (drawerView == binding.inGameMenu) {
                     // The application changes when e.g. qlaunch launches a game.
@@ -783,6 +785,9 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
             override fun onDrawerClosed(drawerView: View) {
                 binding.drawerLayout.setDrawerLockMode(IntSetting.LOCK_DRAWER.getInt())
                 emulationViewModel.setDrawerOpen(false)
+                if (!binding.drawerLayout.isOpen) {
+                    emulationActivity?.onInGameMenuVisibilityChanged(false)
+                }
             }
 
             override fun onDrawerStateChanged(newState: Int) {
@@ -803,6 +808,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         binding.inGameMenu.menu.findItem(R.id.menu_quick_settings)?.isVisible =
             BooleanSetting.ENABLE_QUICK_SETTINGS.getBoolean()
         binding.inGameMenu.menu.findItem(R.id.menu_cheats)?.isVisible = false
+        setupXrControlsUi()
 
         binding.pausedIcon.setOnClickListener {
             if (this::emulationState.isInitialized && emulationState.isPaused) {
@@ -930,6 +936,12 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                     }
                     binding.inGameMenu.requestFocus()
                     NativeConfig.saveGlobalConfig()
+                    true
+                }
+
+                R.id.menu_xr_toggle_space -> {
+                    binding.drawerLayout.close()
+                    emulationActivity?.toggleXrSpatialMode()
                     true
                 }
 
@@ -1939,6 +1951,10 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
     @SuppressLint("SourceLockedOrientationActivity")
     private fun updateOrientation() {
         emulationActivity?.let {
+            if (XrDeviceUtil.isAndroidXr(it)) {
+                it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                return
+            }
             val orientationSetting =
                 EmulationOrientation.from(IntSetting.RENDERER_SCREEN_LAYOUT.getInt())
             it.requestedOrientation = when (orientationSetting) {
@@ -2050,6 +2066,8 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         Log.debug("[EmulationFragment] Surface changed. Resolution: " + width + "x" + height)
+        val xrSurface = emulationActivity?.getXrPrimarySurface()
+        val activeSurface = if (xrSurface != null && xrSurface.isValid) xrSurface else holder.surface
         if (!emulationStarted) {
             emulationStarted = true
 
@@ -2060,8 +2078,11 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                     // Driver is still initializing, wait for it
                     lifecycleScope.launch {
                         driverViewModel.isInteractionAllowed.collect { allowed ->
-                            if (allowed && holder.surface.isValid) {
-                                emulationState.newSurface(holder.surface)
+                            val targetSurface =
+                                emulationActivity?.getXrPrimarySurface()?.takeIf { it.isValid }
+                                    ?: holder.surface
+                            if (allowed && targetSurface.isValid) {
+                                emulationState.newSurface(targetSurface)
                             }
                         }
                     }
@@ -2069,20 +2090,90 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 }
             }
 
-            emulationState.newSurface(holder.surface)
+            emulationState.newSurface(activeSurface)
         } else {
-            // Surface changed due to rotation/config change
-            // Only update surface reference, don't trigger state changes
-            emulationState.updateSurfaceReference(holder.surface)
+            // Surface changed due to rotation/config change.
+            // If XR Full Space owns the active surface, do not let the 2D SurfaceView steal it.
+            if (xrSurface != null && xrSurface.isValid) {
+                emulationState.updateSurfaceReference(xrSurface)
+            } else {
+                emulationState.updateSurfaceReference(holder.surface)
+            }
         }
         updatePausedFrameVisibility()
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (emulationActivity?.isXrSpatialActive == true) {
+            Log.debug("[EmulationFragment] Ignoring 2D SurfaceView destroy while XR Full Space is active")
+            return
+        }
         if (this::emulationState.isInitialized && !hasNewerEmulationFragment()) {
             emulationState.clearSurface()
         }
         emulationStarted = false
+    }
+
+    private fun setupXrControlsUi() {
+        val ctx = context ?: return
+        val hasSpatial = XrDeviceUtil.hasSpatialApi(ctx)
+        binding.inGameMenu.menu.findItem(R.id.menu_xr_toggle_space)?.isVisible = hasSpatial
+        binding.btnXrEnterSpatial.setOnClickListener {
+            emulationActivity?.requestXrSpatialMode()
+        }
+        updateXrQuickBarVisibility(emulationActivity?.isXrSpatialActive == true)
+    }
+
+    private fun updateXrQuickBarVisibility(spatialActive: Boolean) {
+        val b = _binding ?: return
+        val ctx = context ?: return
+        val show2dBar = XrDeviceUtil.hasSpatialApi(ctx) && !spatialActive
+        b.xr2dQuickBar.visibility = if (show2dBar) View.VISIBLE else View.GONE
+        b.inGameMenu.menu.findItem(R.id.menu_xr_toggle_space)?.title = getString(
+            if (spatialActive) R.string.xr_exit_3d_space else R.string.xr_enter_3d_space
+        )
+    }
+
+    fun onXrPrimarySurfaceChanged(surface: Surface) {
+        if (!surface.isValid || !this::emulationState.isInitialized) return
+        if (!emulationStarted) {
+            emulationStarted = true
+            emulationState.newSurface(surface)
+        } else {
+            emulationState.updateSurfaceReference(surface)
+        }
+    }
+
+    fun onXrPrimarySurfaceCleared() {
+        val b = _binding ?: return
+        if (!this::emulationState.isInitialized) return
+        val fallbackSurface = b.surfaceEmulation.holder.surface
+        if (fallbackSurface != null && fallbackSurface.isValid) {
+            emulationState.updateSurfaceReference(fallbackSurface)
+        } else {
+            emulationState.clearSurface()
+        }
+    }
+
+    fun onXrSpatialStateChanged(active: Boolean) {
+        updateXrQuickBarVisibility(active)
+    }
+
+    fun openInGameDrawer() {
+        val b = _binding ?: return
+        b.drawerLayout.openDrawer(b.inGameMenu)
+        b.inGameMenu.requestFocus()
+    }
+
+    fun openQuickSettingsDrawer() {
+        val b = _binding ?: return
+        b.drawerLayout.closeDrawer(b.inGameMenu)
+        b.drawerLayout.openDrawer(b.quickSettingsSheet)
+    }
+
+    fun closeInGameDrawers() {
+        val b = _binding ?: return
+        b.drawerLayout.closeDrawers()
     }
 
     private fun hasNewerEmulationFragment(): Boolean {

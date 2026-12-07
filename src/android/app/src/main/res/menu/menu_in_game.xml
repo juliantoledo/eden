@@ -59,6 +59,12 @@
         android:title="@string/emulation_input_overlay" />
 
     <item
+        android:id="@+id/menu_xr_toggle_space"
+        android:icon="@drawable/ic_settings"
+        android:title="@string/xr_toggle_space_menu"
+        android:visible="false" />
+
+    <item
         android:id="@+id/menu_exit"
         android:icon="@drawable/ic_exit"
         android:title="@string/emulation_exit" />

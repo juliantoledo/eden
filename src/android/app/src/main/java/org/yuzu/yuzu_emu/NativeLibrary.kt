@@ -184,6 +184,17 @@ object NativeLibrary {
 
     external fun surfaceDestroyed()
 
+    // Android XR Stereoscopic 3D controls
+    external fun setStereoConfig(
+        enabled: Boolean,
+        separation: Float,
+        convergence: Float,
+        hudPopout: Float,
+        swapEyes: Boolean
+    )
+
+    external fun isStereoEnabled(): Boolean
+
     external fun getAppletCaptureBuffer(): ByteArray
     external fun getAppletCaptureWidth(): Int
     external fun getAppletCaptureHeight(): Int
