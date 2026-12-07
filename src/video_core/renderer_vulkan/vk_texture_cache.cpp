@@ -3187,7 +3187,8 @@ Framebuffer::Framebuffer(TextureCacheRuntime& runtime, std::span<ImageView*, NUM
     : render_area{VkExtent2D{
           .width = key.size.width,
           .height = key.size.height,
-      }} {
+      }},
+      color_view_ids{key.color_buffer_ids}, depth_view_id{key.depth_buffer_id} {
     CreateFramebuffer(runtime, color_buffers, depth_buffer, key.is_rescaled);
     if (runtime.device.HasDebuggingToolAttached()) {
         framebuffer.SetObjectNameEXT(VideoCommon::Name(key).c_str());
@@ -3231,11 +3232,6 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
     s32 num_layers = 1;
 
     is_rescaled = is_rescaled_;
-    color_views.fill(nullptr);
-    for (size_t i = 0; i < NUM_RT && i < color_buffers.size(); ++i) {
-        color_views[i] = color_buffers[i];
-    }
-    depth_view = depth_buffer;
     const auto& resolution = runtime.resolution;
 
     u32 width = (std::numeric_limits<u32>::max)();
@@ -3342,7 +3338,8 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
     CreateVkFramebuffer(runtime, attachments, fb_layers);
 }
 
-bool Framebuffer::EnsureStereoRight(SlotVector<Image>& slot_images) {
+bool Framebuffer::EnsureStereoRight(SlotVector<Image>& slot_images,
+                                    SlotVector<ImageView>& slot_image_views) {
     if (stereo_right_framebuffer) {
         return true;
     }
@@ -3351,18 +3348,29 @@ bool Framebuffer::EnsureStereoRight(SlotVector<Image>& slot_images) {
     }
     stereo_right_attempted = true;
 
+    const auto is_valid_image_id = [&](ImageId id) noexcept {
+        return id != VideoCommon::NULL_IMAGE_ID && slot_images.Contains(id);
+    };
+
     bool any_eligible_color = false;
     for (size_t index = 0; index < NUM_RT; ++index) {
-        ImageView* const view = color_views[index];
-        if (!view || !view->image_id) {
+        if (render_pass_key.color_formats[index] == PixelFormat::Invalid) {
             continue;
         }
-        if (slot_images[view->image_id].IsStereoEligible()) {
+        const VideoCommon::ImageViewId view_id = color_view_ids[index];
+        if (!slot_image_views.Contains(view_id)) {
+            return false;
+        }
+        const ImageView& view = slot_image_views[view_id];
+        if (is_valid_image_id(view.image_id) && slot_images[view.image_id].IsStereoEligible()) {
             any_eligible_color = true;
-            break;
         }
     }
     if (!any_eligible_color) {
+        return false;
+    }
+    if (render_pass_key.depth_format != PixelFormat::Invalid &&
+        !slot_image_views.Contains(depth_view_id)) {
         return false;
     }
 
@@ -3370,16 +3378,16 @@ bool Framebuffer::EnsureStereoRight(SlotVector<Image>& slot_images) {
     stereo_right_images = images;
     u32 img_idx = 0;
     for (size_t index = 0; index < NUM_RT; ++index) {
-        ImageView* const view = color_views[index];
-        if (!view) {
+        if (render_pass_key.color_formats[index] == PixelFormat::Invalid) {
             continue;
         }
-        VkImageView right_rt = view->RenderTarget();
-        VkImage right_img = view->ImageHandle();
-        if (view->image_id) {
-            Image& img = slot_images[view->image_id];
+        ImageView& view = slot_image_views[color_view_ids[index]];
+        VkImageView right_rt = view.RenderTarget();
+        VkImage right_img = view.ImageHandle();
+        if (is_valid_image_id(view.image_id)) {
+            Image& img = slot_images[view.image_id];
             if (img.IsStereoEligible()) {
-                right_rt = view->EnsureStereoRightRenderTarget(img);
+                right_rt = view.EnsureStereoRightRenderTarget(img);
                 const VkImage candidate = img.StereoRightHandle();
                 if (candidate != VK_NULL_HANDLE) {
                     right_img = candidate;
@@ -3392,13 +3400,14 @@ bool Framebuffer::EnsureStereoRight(SlotVector<Image>& slot_images) {
 
     VkImage right_depth_image = VK_NULL_HANDLE;
     VkImageAspectFlags depth_aspect_mask = 0;
-    if (depth_view) {
-        VkImageView right_rt = depth_view->RenderTarget();
-        VkImage right_img = depth_view->ImageHandle();
-        if (depth_view->image_id) {
-            Image& img = slot_images[depth_view->image_id];
+    if (render_pass_key.depth_format != PixelFormat::Invalid) {
+        ImageView& dview = slot_image_views[depth_view_id];
+        VkImageView right_rt = dview.RenderTarget();
+        VkImage right_img = dview.ImageHandle();
+        if (is_valid_image_id(dview.image_id)) {
+            Image& img = slot_images[dview.image_id];
             if (img.IsStereoEligible()) {
-                right_rt = depth_view->EnsureStereoRightRenderTarget(img);
+                right_rt = dview.EnsureStereoRightRenderTarget(img);
                 const VkImage candidate = img.StereoRightHandle();
                 if (candidate != VK_NULL_HANDLE) {
                     right_img = candidate;

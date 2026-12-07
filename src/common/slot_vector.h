@@ -148,6 +148,15 @@ public:
         return Iterator(this, SlotId{});
     }
 
+    [[nodiscard]] bool Contains(SlotId id) const noexcept {
+        if (!id) {
+            return false;
+        }
+        const u32 idx = id.Value();
+        return (idx / 64) < stored_bitset.size() &&
+               ((stored_bitset[idx / 64] >> (idx % 64)) & 1) != 0;
+    }
+
     [[nodiscard]] size_t size() const noexcept {
         return values_capacity - free_list.size();
     }

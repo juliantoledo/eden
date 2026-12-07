@@ -630,7 +630,8 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
     const auto stereo_snapshot = VideoCore::StereoState::Instance().Snapshot();
     std::array<f32, 4> stereo_data{0.0f, 1.0f, 0.0f, 0.0f};
     Framebuffer* const fb = texture_cache.GetFramebuffer();
-    if (stereo_snapshot.enabled && fb && fb->EnsureStereoRight(texture_cache.SlotImages())) {
+    if (stereo_snapshot.enabled && fb &&
+        fb->EnsureStereoRight(texture_cache.SlotImages(), texture_cache.SlotImageViews())) {
         f32 eye_sign = stereo_right_eye ? 0.5f : -0.5f;
         if (stereo_snapshot.swap_eyes) {
             eye_sign = -eye_sign;

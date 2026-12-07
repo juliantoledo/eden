@@ -273,7 +273,8 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
     if (VideoCore::StereoState::Instance().IsEnabled() && !pipeline->HasSideEffects() &&
         maxwell3d->regs.transform_feedback_enabled == 0) {
         Framebuffer* const fb = texture_cache.GetFramebuffer();
-        if (fb && fb->EnsureStereoRight(texture_cache.SlotImages())) {
+        if (fb &&
+            fb->EnsureStereoRight(texture_cache.SlotImages(), texture_cache.SlotImageViews())) {
             scheduler.SetStereoRightEye(true);
             SCOPE_EXIT {
                 scheduler.SetStereoRightEye(false);
@@ -543,18 +544,23 @@ void RasterizerVulkan::DrawTexture() {
                          sampler->Handle(), dst_region, src_region, src_size, scissor);
 
     if (VideoCore::StereoState::Instance().IsEnabled() && framebuffer &&
-        framebuffer->EnsureStereoRight(texture_cache.SlotImages())) {
+        framebuffer->EnsureStereoRight(texture_cache.SlotImages(),
+                                       texture_cache.SlotImageViews())) {
         scheduler.SetStereoRightEye(true);
         SCOPE_EXIT {
             scheduler.SetStereoRightEye(false);
         };
         const VkImage right_src_img =
             texture_cache.GetRuntime().FindStereoRightImage(texture.ImageHandle());
-        const VkImage src_img =
-            right_src_img != VK_NULL_HANDLE ? right_src_img : texture.ImageHandle();
+        const bool has_valid_right =
+            right_src_img != VK_NULL_HANDLE &&
+            texture.image_id != VideoCommon::NULL_IMAGE_ID &&
+            texture_cache.SlotImages().Contains(texture.image_id);
+        const VkImage src_img = has_valid_right ? right_src_img : texture.ImageHandle();
         const VkImageView src_view =
-            right_src_img != VK_NULL_HANDLE
-                ? texture.EnsureStereoRightRenderTarget(texture_cache.SlotImages()[texture.image_id])
+            has_valid_right
+                ? texture.EnsureStereoRightRenderTarget(
+                      texture_cache.SlotImages()[texture.image_id])
                 : texture.RenderTarget();
         blit_image.BlitColor(framebuffer, src_view, src_img, sampler->Handle(), dst_region,
                              src_region, src_size, scissor);
@@ -651,7 +657,8 @@ void RasterizerVulkan::Clear(u32 layer_count) {
 
     const bool stereo_enabled = VideoCore::StereoState::Instance().IsEnabled();
     const bool stereo_has_right =
-        stereo_enabled && framebuffer->EnsureStereoRight(texture_cache.SlotImages());
+        stereo_enabled &&
+        framebuffer->EnsureStereoRight(texture_cache.SlotImages(), texture_cache.SlotImageViews());
     const bool clear_covers_render_area =
         clear_rect.rect.offset.x == 0 && clear_rect.rect.offset.y == 0 &&
         clear_rect.rect.extent.width >= render_area.width &&

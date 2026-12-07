@@ -200,9 +200,13 @@ public:
     /// UpdateRenderTargets should be called before this
     Framebuffer* GetFramebuffer();
 
-    /// Returns the image slot vector for stereo companion render target lookup
+    /// Returns the image/view slot vectors for stereo companion render target lookup
     Common::SlotVector<Image>& SlotImages() noexcept {
         return slot_images;
+    }
+
+    Common::SlotVector<ImageView>& SlotImageViews() noexcept {
+        return slot_image_views;
     }
 
     /// Mark images in a range as modified from the CPU

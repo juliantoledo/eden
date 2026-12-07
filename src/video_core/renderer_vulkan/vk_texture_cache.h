@@ -262,7 +262,8 @@ public:
         return stereo_right_framebuffer ? stereo_right_images : images;
     }
 
-    bool EnsureStereoRight(SlotVector<Image>& slot_images);
+    bool EnsureStereoRight(SlotVector<Image>& slot_images,
+                           SlotVector<ImageView>& slot_image_views);
 
     [[nodiscard]] VkRenderPass RenderPass() const noexcept {
         return renderpass;
@@ -372,8 +373,8 @@ private:
 
     vk::Framebuffer stereo_right_framebuffer;
     std::array<VkImage, 9> stereo_right_images{};
-    std::array<ImageView*, NUM_RT> color_views{};
-    ImageView* depth_view{nullptr};
+    std::array<VideoCommon::ImageViewId, NUM_RT> color_view_ids{};
+    VideoCommon::ImageViewId depth_view_id{};
     u32 fb_layers{1};
     bool is_mixed_samples{false};
     bool stereo_right_attempted{false};
